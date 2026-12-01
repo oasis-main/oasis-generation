@@ -56,12 +56,19 @@ def test_models_expose_capability_descriptors():
     assert opus["max_output_tokens_ceiling"] == 32000
     assert opus["profiles"] == ["fast", "balanced", "deep"]
     assert opus["default_profile"] == "balanced"
+    assert opus["supports_thinking_off"] is False
+    # Haiku 5.5: a caller may turn thinking off, at effort high or lower.
+    haiku = data["claude-haiku-5-5"]["capabilities"]
+    assert haiku["supports_thinking_off"] is True
+    assert haiku["thinking_off_max_effort"] == "high"
+    assert data["claude-sonnet-5-5"]["capabilities"]["supports_thinking_off"] is False
     # Native model (GLM-5): no gateway thinking control, temperature allowed.
     glm = data["glm-5"]["capabilities"]
     assert glm["supports_thinking"] is False
     assert glm["supports_effort"] is False
     assert glm["supports_temperature"] is True
     assert glm["effort_levels"] == []
+    assert glm["supports_thinking_off"] is False
     # Local Gemma: native, small ceiling.
     gemma = data["gemma-4-12b-coder"]["capabilities"]
     assert gemma["supports_thinking"] is False

@@ -68,6 +68,12 @@ class InferenceDefaults(BaseModel):
     profiles / default_profile:
       fast|balanced|deep -> Profile. default_profile is applied when the caller
       sends neither a `profile` nor an explicit `reasoning_effort`.
+    thinking_off_max_effort:
+      Highest effort at which the model accepts thinking={"type":"disabled"}.
+      None = a caller cannot turn thinking off on this model (the gateway
+      ignores the request field). Set only where the model accepts it: Haiku
+      5.5 takes it at low/medium/high and 400s at xhigh/max; Opus 5.5 and
+      Sonnet 5.5 400 at every effort (claude-api model-migration notes).
     """
 
     thinking: Literal["off", "adaptive", "native", "always_on"] = "native"
@@ -75,9 +81,10 @@ class InferenceDefaults(BaseModel):
     allow_sampling: bool = True
     default_profile: str = "balanced"
     profiles: dict[str, Profile] = Field(default_factory=dict)
+    thinking_off_max_effort: str | None = None
 
 
-def _adaptive_claude(deep_effort: str = "xhigh") -> InferenceDefaults:
+def _adaptive_claude(deep_effort: str = "xhigh", thinking_off_max_effort: str | None = None) -> InferenceDefaults:
     """Inference policy for adaptive-thinking Claude on Bedrock (Opus 4.8,
     Sonnet 5). Temperature/sampling stripped — the removed-set 400s on them
     (verified live 2026-07-24)."""
@@ -91,6 +98,7 @@ def _adaptive_claude(deep_effort: str = "xhigh") -> InferenceDefaults:
             "balanced": Profile(effort="high", max_tokens=16000),
             "deep": Profile(effort=deep_effort, max_tokens=32000),
         },
+        thinking_off_max_effort=thinking_off_max_effort,
     )
 
 
@@ -145,6 +153,8 @@ class CatalogEntry(BaseModel):
                 "thinking_forced": False,
                 "supports_effort": False,
                 "effort_levels": [],
+                "supports_thinking_off": False,
+                "thinking_off_max_effort": None,
                 "supports_temperature": True,
                 "supports_sampling": True,
                 "max_output_tokens_ceiling": None,
@@ -166,6 +176,10 @@ class CatalogEntry(BaseModel):
             "thinking_forced": inf.thinking == "always_on",
             "supports_effort": thinking_on and bool(effort_levels),
             "effort_levels": effort_levels,
+            # A caller may send thinking={"type":"disabled"} (with effort at or
+            # below thinking_off_max_effort). Only adaptive models qualify.
+            "supports_thinking_off": inf.thinking == "adaptive" and inf.thinking_off_max_effort is not None,
+            "thinking_off_max_effort": inf.thinking_off_max_effort if inf.thinking == "adaptive" else None,
             # Temperature only if the model allows it AND thinking isn't forced/adaptive
             # (the gateway strips it in those cases, so the control would be a no-op).
             "supports_temperature": inf.allow_temperature and not thinking_on,
@@ -339,10 +353,14 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
-        inference=_adaptive_claude("high"),
+        # Thinking off is accepted at effort low/medium/high (xhigh/max 400).
+        # Used by short classification calls (model-select decider: effort
+        # high, thinking off). Not yet probed live on Bedrock.
+        inference=_adaptive_claude("high", thinking_off_max_effort="high"),
         notes="Anthropic Claude Haiku 5.5 via Bedrock (added 2026-10-07). Unlike Haiku 4.5, it "
         "accepted the adaptive-thinking block on the gateway path (HTTP 200, 2026-10-07); the "
-        "next call was AccessDenied pending the same Marketplace subscription as Sonnet 5.5.",
+        "next call was AccessDenied pending the same Marketplace subscription as Sonnet 5.5. "
+        "A caller may turn thinking off (thinking={'type':'disabled'}) at effort high or lower.",
     ),
     # ---- Cheaper tier (ADM-052, added 2026-08-28) -------------------------
     # Every entry below was probed live against this account BEFORE being

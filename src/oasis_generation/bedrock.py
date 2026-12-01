@@ -50,6 +50,22 @@ _EFFORT_ALIASES = {
     "xhigh": "xhigh",
     "max": "max",
 }
+_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+
+
+def _wants_thinking_off(body: dict) -> bool:
+    """True when the caller sent thinking={"type":"disabled"} (Anthropic shape,
+    a gateway extension of the OpenAI wire)."""
+    t = body.get("thinking")
+    return isinstance(t, dict) and t.get("type") == "disabled"
+
+
+def _cap_effort(effort: str | None, cap: str) -> str | None:
+    """Lower `effort` to `cap` when it is above it. None stays None (the model
+    default, medium on Haiku 5.5, is below every cap in the catalog)."""
+    if effort in _EFFORT_ORDER and cap in _EFFORT_ORDER and _EFFORT_ORDER.index(effort) > _EFFORT_ORDER.index(cap):
+        return cap
+    return effort
 
 
 def _resolve_inference(
@@ -62,6 +78,11 @@ def _resolve_inference(
     allow_temperature, allow_sampling). With no catalog `inference` block this
     degrades to legacy behaviour (native thinking, sampling allowed, default
     max_tokens) so untyped models keep working unchanged.
+
+    thinking_mode "disabled": the caller sent thinking={"type":"disabled"} and
+    the model's policy allows it (thinking_off_max_effort set). The effort is
+    then capped at that level, because the model 400s on thinking off above it.
+    On any other model the request field is ignored and thinking stays on.
     """
     thinking = defaults.thinking if defaults else "native"
     allow_temp = defaults.allow_temperature if defaults else True
@@ -80,6 +101,18 @@ def _resolve_inference(
     requested_effort = body.get("reasoning_effort")
     if requested_effort:
         effort = _EFFORT_ALIASES.get(str(requested_effort).lower(), effort)
+    else:
+        # Anthropic-shaped output_config.effort, read when reasoning_effort is absent.
+        oc = body.get("output_config")
+        if isinstance(oc, dict) and oc.get("effort"):
+            effort = _EFFORT_ALIASES.get(str(oc["effort"]).lower(), effort)
+
+    if _wants_thinking_off(body):
+        if defaults and thinking == "adaptive" and defaults.thinking_off_max_effort:
+            thinking = "disabled"
+            effort = _cap_effort(effort, defaults.thinking_off_max_effort)
+        else:
+            logger.info("thinking=disabled ignored: this model's policy does not allow it")
 
     # max_tokens: explicit request wins, else the profile, else the flat default.
     # openclaw sends `max_completion_tokens` to a custom OpenAI-compatible
@@ -560,7 +593,11 @@ def openai_to_converse(
         # 2026-10-08: opus 4.7/4.8/5/5.5, sonnet 4.6/5/5.5, haiku 5.5); output
         # tokens unchanged; the summary arrives as reasoningContent deltas.
         amrf["thinking"] = {"type": "adaptive", "display": "summarized"}
-    if thinking_on and effort:
+    elif thinking_mode == "disabled":
+        # Caller turned thinking off on a model that allows it (see
+        # _resolve_inference); effort is already capped for this model.
+        amrf["thinking"] = {"type": "disabled"}
+    if (thinking_on or thinking_mode == "disabled") and effort:
         amrf["output_config"] = {"effort": effort}
     if amrf:
         kwargs["additionalModelRequestFields"] = amrf

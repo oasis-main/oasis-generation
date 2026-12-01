@@ -352,6 +352,62 @@ def test_reasoning_effort_override_beats_profile_default():
     assert minimal["additionalModelRequestFields"]["output_config"] == {"effort": "low"}
 
 
+_HI = [{"role": "user", "content": "hi"}]
+_OFF = {"type": "disabled"}
+
+
+def test_thinking_off_with_effort_high_on_haiku_5_5():
+    # model-select decider request: thinking off, effort high (Anthropic shape).
+    kw = bedrock.openai_to_converse(
+        {"messages": _HI, "thinking": _OFF, "output_config": {"effort": "high"}, "max_tokens": 256},
+        _inference("claude-haiku-5-5"),
+    )
+    assert kw["additionalModelRequestFields"] == {"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}}
+    assert kw["inferenceConfig"] == {"maxTokens": 256}  # sampling still stripped
+
+
+def test_thinking_off_caps_effort_at_the_model_limit():
+    # Haiku 5.5 400s on thinking off at xhigh/max, so the gateway lowers them to high.
+    inf = _inference("claude-haiku-5-5")
+    for asked in ("xhigh", "max"):
+        kw = bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF, "reasoning_effort": asked}, inf)
+        assert kw["additionalModelRequestFields"]["output_config"] == {"effort": "high"}
+    low = bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF, "reasoning_effort": "low"}, inf)
+    assert low["additionalModelRequestFields"] == {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
+    # The deep profile (effort high on Haiku 5.5) is also within the limit.
+    deep = bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF, "profile": "deep"}, inf)
+    assert deep["additionalModelRequestFields"]["output_config"] == {"effort": "high"}
+
+
+def test_thinking_off_is_ignored_where_the_model_rejects_it():
+    # Opus 5.5 and Sonnet 5.5 400 on thinking disabled: keep adaptive thinking.
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5"):
+        kw = bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF}, _inference(model))
+        assert kw["additionalModelRequestFields"]["thinking"] == {"type": "adaptive", "display": "summarized"}
+    # Native and legacy models get no injection either way.
+    assert "additionalModelRequestFields" not in bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF}, _inference("glm-5"))
+    assert "additionalModelRequestFields" not in bedrock.openai_to_converse({"messages": _HI, "thinking": _OFF})
+
+
+def test_output_config_effort_is_read_and_reasoning_effort_wins():
+    inf = _inference("claude-opus-4-8")
+    kw = bedrock.openai_to_converse({"messages": _HI, "output_config": {"effort": "low"}}, inf)
+    assert kw["additionalModelRequestFields"]["output_config"] == {"effort": "low"}
+    both = bedrock.openai_to_converse(
+        {"messages": _HI, "output_config": {"effort": "low"}, "reasoning_effort": "medium"}, inf
+    )
+    assert both["additionalModelRequestFields"]["output_config"] == {"effort": "medium"}
+
+
+def test_haiku_5_5_default_request_is_unchanged():
+    # No thinking field: adaptive thinking at the balanced profile, as before.
+    kw = bedrock.openai_to_converse({"messages": _HI}, _inference("claude-haiku-5-5"))
+    assert kw["additionalModelRequestFields"] == {
+        "thinking": {"type": "adaptive", "display": "summarized"},
+        "output_config": {"effort": "high"},
+    }
+
+
 def test_explicit_max_tokens_overrides_profile():
     kw = bedrock.openai_to_converse(
         {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 500},

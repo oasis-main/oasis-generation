@@ -210,6 +210,11 @@ def _record_usage_raw(
                 (u.get("prompt_tokens_details") or {}).get("cached_tokens")
                 or u.get("cache_read_input_tokens")
             ),
+            # Cache WRITES (Bedrock bills them at 1.25x input). prompt_tokens
+            # includes them, and openclaw's chat-completions usage parser
+            # ignores this field (it hard-codes cacheWrite 0), so before
+            # 2026-12-03 no ledger in the fleet could see the largest cost item.
+            "cache_write_tokens": first("cache_write_input_tokens", "cache_creation_input_tokens"),
         }
         # Raw upstream stop reason (Converse stopReason, or the Responses
         # status) and the OpenAI finish_reason it became. Only the Bedrock

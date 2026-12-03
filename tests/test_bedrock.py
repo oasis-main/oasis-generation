@@ -490,9 +490,11 @@ import pytest
 def _fresh_prefix_memory():
     bedrock._prefix_seen.clear()
     bedrock._history_seen.clear()
+    bedrock._system_seen.clear()
     yield
     bedrock._prefix_seen.clear()
     bedrock._history_seen.clear()
+    bedrock._system_seen.clear()
 
 
 CP = {"cachePoint": {"type": "default"}}
@@ -530,9 +532,12 @@ def test_recurring_prefix_gets_tools_system_and_rolling_points():
 
 
 def test_changing_system_prompt_never_caches_system_or_history():
-    # The reviewer-judge shape: a per-call nonce inside the system prompt.
-    _conv(_cache_body(system="nonce 1"))
-    kw = _conv(_cache_body(system="nonce 2"))
+    # The reviewer-judge shape: a per-call nonce inside the system prompt and
+    # no assistant turn (a one-shot judgement).
+    judge = lambda s: {"messages": [{"role": "system", "content": s}, {"role": "user", "content": "judge"}],
+                       "tools": _cache_body()["tools"]}
+    _conv(judge("nonce 1"))
+    kw = _conv(judge("nonce 2"))
     assert kw["toolConfig"]["tools"][-1] == CP          # tools still recur
     assert "cachePoint" not in json.dumps(kw["system"])
     assert "cachePoint" not in json.dumps(kw["messages"])
@@ -546,11 +551,68 @@ def test_one_shot_call_gets_no_rolling_point():
     assert "cachePoint" not in json.dumps(kw["messages"])
 
 
-def test_prefix_memory_expires_after_ttl():
-    kw = bedrock.openai_to_converse(_cache_body(), prompt_cache=True, cache_key="m")
-    bedrock._prefix_seen.update({k: v - 301 for k, v in bedrock._prefix_seen.items()})
-    kw = _conv(_cache_body())
-    assert "cachePoint" not in json.dumps(kw)
+def _age_prefix_memory(seconds):
+    bedrock._prefix_seen.update({k: v - seconds for k, v in bedrock._prefix_seen.items()})
+
+
+def test_prefix_memory_outlives_the_cache_ttl():
+    # 2 Dec 2026: a user reply after >5 min found Bedrock's entry expired AND
+    # the gate's memory gone, so the first call wrote nothing and the second
+    # rewrote the whole prompt. Now the first call after the gap writes.
+    _conv(_cache_body())
+    _age_prefix_memory(301)
+    kw = _conv(_cache_body(last="after a 5 min gap"))
+    assert kw["toolConfig"]["tools"][-1] == CP
+    assert kw["system"][-1] == CP
+    assert kw["messages"][-1]["content"][-1] == CP
+
+
+def test_prefix_memory_expires_after_recurrence_window():
+    _conv(_cache_body())
+    _age_prefix_memory(bedrock._RECUR_WINDOW_S + 1)
+    assert "cachePoint" not in json.dumps(_conv(_cache_body()))
+
+
+def test_new_system_prompt_in_known_agent_conversation_is_cached_at_once():
+    # openclaw rebuilt its system prompt for a new inbound message: the tools
+    # recur and the history has an assistant turn, so the loop's next call
+    # will re-send this prefix. Cache it on this call, not the next.
+    _conv(_cache_body(system="prompt v1"))
+    kw = _conv(_cache_body(system="prompt v2", last="new inbound message"))
+    assert kw["toolConfig"]["tools"][-1] == CP
+    assert kw["system"][-1] == CP
+    assert kw["messages"][-1]["content"][-1] == CP
+
+
+def test_new_system_prompt_without_assistant_turn_is_not_cached():
+    # One-shot shape (the reviewer judge): nothing will read the entry back.
+    one = lambda s: {"messages": [{"role": "system", "content": s}, {"role": "user", "content": "q"}],
+                     "tools": _cache_body()["tools"]}
+    _conv(one("nonce 1"))
+    kw = _conv(one("nonce 2"))
+    assert kw["toolConfig"]["tools"][-1] == CP
+    assert "cachePoint" not in json.dumps(kw["system"])
+    assert "cachePoint" not in json.dumps(kw["messages"])
+
+
+def test_new_system_prompt_without_known_tools_is_not_cached():
+    # No recurring tools prefix = not a known agent client; keep the old rule.
+    body = _cache_body(system="first prompt")
+    del body["tools"]
+    _conv(body)
+    body2 = _cache_body(system="second prompt")
+    del body2["tools"]
+    assert "cachePoint" not in json.dumps(_conv(body2))
+
+
+def test_system_change_is_located_without_text():
+    base = "A" * 3000
+    bedrock._add_cache_points(bedrock.openai_to_converse(_cache_body(system=base)), "m")
+    changed = base[:2100] + "inbound reply context" + base[2100:]
+    info = bedrock._add_cache_points(bedrock.openai_to_converse(_cache_body(system=changed)), "m")
+    assert info["sysdiff"] == "off~2048 len=3000->3021"
+    same = bedrock._add_cache_points(bedrock.openai_to_converse(_cache_body(system=changed)), "m")
+    assert same["sysdiff"] == ""
 
 
 def test_prefix_memory_is_per_model():

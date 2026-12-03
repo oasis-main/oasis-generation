@@ -321,6 +321,18 @@ CATALOG: list[CatalogEntry] = [
         "with OpenAI). Same Marketplace-subscription requirement as Opus 5.5.",
     ),
     CatalogEntry(
+        public_id="gpt-6.1-sol",
+        upstream_id="us.openai.gpt-6.1-sol",
+        tier="bedrock",
+        enabled=True,
+        client_tools=True,  # probe_client_tools.py PASS 2026-12-03
+        backend="bedrock",
+        notes="OpenAI GPT-6.1 Sol via Bedrock CONVERSE (added 2026-12-03). Bedrock lists "
+        "base model openai.gpt-6.1-sol and the us. / global. inference profiles in "
+        "us-east-1. Same path and policy as GPT-6 Astra: Converse, no inference block "
+        "until its reasoning controls are probed, Marketplace subscription per account.",
+    ),
+    CatalogEntry(
         public_id="claude-sonnet-5",
         upstream_id="us.anthropic.claude-sonnet-5",
         tier="bedrock",

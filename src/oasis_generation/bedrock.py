@@ -411,17 +411,40 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 # oasis-reviewer judge puts a per-call random nonce in its SYSTEM prompt, so
 # every judge call wrote ~13k tokens at 1.25x and none were ever read. So:
 #   - tools / system points go on only when the same (model, prefix) hash was
-#     seen within the TTL — a never-repeating prefix stays at 1x;
+#     seen before (within _RECUR_WINDOW_S) — a never-repeating prefix stays at 1x;
 #   - the rolling message point goes on only for a continuing conversation
-#     (an assistant turn exists) whose system prefix recurred, because history
-#     after a changing system prompt can never be read back either.
+#     (an assistant turn exists) whose system prefix gets a point, because
+#     history after a changing system prompt can never be read back either.
+#
+# RECURRENCE WINDOW != CACHE TTL (2026-12-03). Until then "seen before" meant
+# "seen within the 300 s cache TTL". A fleet bot's user often replies after more
+# than 5 minutes; Bedrock's entry has expired by then (unavoidable), but the
+# gate ALSO forgot the prefix, so the first call after the gap got no point
+# (full prompt at 1x, nothing written) and the SECOND call wrote the full prompt
+# at 1.25x; only the third read it. On 2 Dec those pairs were 64% of House's and
+# 81% of Hello World's uncached prompt tokens. Whether a prefix RECURS is a
+# property of the client, not of the cache, so the gate now remembers prefixes
+# for hours: after a gap the first call writes and the second reads.
+#
+# A NEW SYSTEM PROMPT IN A KNOWN AGENT CONVERSATION. openclaw rebuilds its
+# system prompt per inbound message, and now and then it changes (first turn of
+# a session, inbound reply context). The tools prefix recurred and the request
+# carries an assistant turn, so the agent loop will send this prefix again in
+# seconds: the system and rolling points go on at once instead of one call
+# later. A one-shot nonce prompt (the reviewer judge: no assistant turn) still
+# never gets a point.
 # In-process memory of hashes only (no prompt text); a restart just costs one
 # uncached call per prefix.
 _CACHE_POINT = {"cachePoint": {"type": "default"}}
-_CACHE_TTL_S = 300.0
+_CACHE_TTL_S = 300.0  # Bedrock's default cache-entry lifetime (diagnostics only)
+_RECUR_WINDOW_S = float(os.environ.get("OASIS_GENERATION_PROMPT_CACHE_RECUR_S", "21600"))
 _PREFIX_SEEN_MAX = 4096
 _prefix_seen: dict[str, float] = {}
 _history_seen: dict[str, list] = {}
+# (model, tools) -> per-chunk digests of the last system prompt sent with it,
+# so a system change can be located (offset, size) without keeping its text.
+_system_seen: dict[str, tuple[int, list[str]]] = {}
+_SYSTEM_CHUNK = 1024
 # A child of uvicorn's INFO-level logger: the app sets no logging config, so a
 # plain module logger's INFO lines would be dropped.
 _cache_log = logging.getLogger("uvicorn.error.prompt_cache")
@@ -434,13 +457,33 @@ def supports_prompt_cache(model_id: str) -> bool:
 
 
 def _recurred(key: str, now: float) -> bool:
-    """True if `key` was seen within the cache TTL; records this sighting."""
+    """True if `key` was seen within the recurrence window; records this sighting."""
     last = _prefix_seen.get(key)
     _prefix_seen[key] = now
     if len(_prefix_seen) > _PREFIX_SEEN_MAX:
         for old in sorted(_prefix_seen, key=_prefix_seen.get)[: _PREFIX_SEEN_MAX // 4]:
             del _prefix_seen[old]
-    return last is not None and now - last <= _CACHE_TTL_S
+    return last is not None and now - last <= _RECUR_WINDOW_S
+
+
+def _system_change(key: str, system: list[dict]) -> str:
+    """Where this system prompt differs from the last one sent with the same
+    (model, tools): "" when unchanged or first seen, else
+    "off~<first differing 1 KiB chunk offset> len=<old>-><new>" (characters).
+    Hashes of 1 KiB chunks only; no prompt text is kept or logged."""
+    text = "\n".join(b.get("text", "") for b in system if isinstance(b, dict))
+    chunks = [_digest(text[i:i + _SYSTEM_CHUNK]) for i in range(0, len(text), _SYSTEM_CHUNK)]
+    prev = _system_seen.get(key)
+    _system_seen[key] = (len(text), chunks)
+    if len(_system_seen) > _PREFIX_SEEN_MAX:
+        for old in list(_system_seen)[: _PREFIX_SEEN_MAX // 4]:
+            del _system_seen[old]
+    if prev is None or prev[1] == chunks:
+        return ""
+    old_len, old_chunks = prev
+    i = next((i for i, (a, b) in enumerate(zip(old_chunks, chunks)) if a != b),
+             min(len(old_chunks), len(chunks)))
+    return f"off~{i * _SYSTEM_CHUNK} len={old_len}->{len(text)}"
 
 
 def _digest(*parts: Any) -> str:
@@ -455,11 +498,19 @@ def _add_cache_points(kwargs: dict[str, Any], cache_key: str, now: float | None 
     tools_h = _digest(cache_key, tools)
     system_h = _digest(cache_key, tools, system)
     placed = []
-    if tools and _recurred("t:" + tools_h, now):
+    # An assistant turn before the latest message = an agent loop in progress,
+    # which re-sends this prefix on its next call.
+    continuing = any(m["role"] == "assistant" for m in messages[:-1])
+    tools_recurred = bool(tools) and _recurred("t:" + tools_h, now)
+    if tools_recurred:
         tools.append(dict(_CACHE_POINT))
         placed.append("tools")
+    sysdiff = _system_change(_digest(cache_key, tools_h), system) if system else ""
     system_recurred = bool(system) and _recurred("s:" + system_h, now)
-    if system_recurred:
+    # A known agent client (tools recurred) whose system prompt just changed
+    # mid-conversation: cache the new prefix now, not one call later.
+    system_point = system_recurred or (bool(system) and tools_recurred and continuing)
+    if system_point:
         system.append(dict(_CACHE_POINT))
         placed.append("system")
     # Diagnostic: is the history up to the previous call (same system prefix)
@@ -481,8 +532,7 @@ def _add_cache_points(kwargs: dict[str, Any], cache_key: str, now: float | None 
                 del _history_seen[old]
     # Rolling point: only after a user turn (a trailing assistant turn is a
     # prefill) in a conversation that already has an assistant turn.
-    continuing = any(m["role"] == "assistant" for m in messages[:-1])
-    if (system_recurred and continuing and messages
+    if (system_point and continuing and messages
             and messages[-1]["role"] == "user" and messages[-1]["content"]):
         # 4th point (Claude's maximum): the end of the user turn before the
         # latest assistant turn — exactly where the PREVIOUS call put its
@@ -497,7 +547,7 @@ def _add_cache_points(kwargs: dict[str, Any], cache_key: str, now: float | None 
         placed.append("messages")
     return {"tools": tools_h if tools else "-", "system": system_h if system else "-",
             "n_messages": len(messages), "placed": placed, "history": history,
-            "diverge": diverge}
+            "diverge": diverge, "sysdiff": sysdiff}
 
 
 def _history_profile(messages: list[dict]) -> list[tuple[str, str, list[tuple[str, str, int]]]]:
@@ -605,10 +655,11 @@ def openai_to_converse(
         info = _add_cache_points(kwargs, cache_key)
         # Hashes only, never prompt text: shows whether a client's tools/system
         # prefix is stable across turns, which decides whether caching can pay.
-        _cache_log.info("prompt-cache model=%s tools=%s system=%s messages=%d history=%s placed=%s%s",
+        _cache_log.info("prompt-cache model=%s tools=%s system=%s messages=%d history=%s placed=%s%s%s",
                     cache_key, info["tools"], info["system"], info["n_messages"],
                     info["history"], ",".join(info["placed"]) or "none",
-                    f" diverge={info['diverge']}" if info["diverge"] else "")
+                    f" diverge={info['diverge']}" if info["diverge"] else "",
+                    f" sysdiff={info['sysdiff']}" if info["sysdiff"] else "")
     return kwargs
 
 

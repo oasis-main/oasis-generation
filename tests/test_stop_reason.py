@@ -226,6 +226,32 @@ def test_ledger_non_streamed_row_has_stop_reason(monkeypatch, tmp_path):
     assert row["stop_reason"] == "end_turn"
     assert row["finish_reason"] == "stop"
     assert row["completion_tokens"] == 1
+    assert row["cache_write_tokens"] == 0
+
+
+def test_ledger_row_records_cache_write_tokens(monkeypatch, tmp_path):
+    # Cache writes are the fleet's largest Bedrock cost; openclaw's usage
+    # parser drops them, so the gateway ledger is where they must show.
+    monkeypatch.setattr(main, "USAGE_LOG", str(tmp_path / "usage" / "requests.jsonl"))
+
+    class Fake:
+        def converse(self, **_kw):
+            return {
+                "output": {"message": {"role": "assistant", "content": [{"text": "pong"}]}},
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 4, "outputTokens": 1, "totalTokens": 50005,
+                          "cacheReadInputTokens": 20000, "cacheWriteInputTokens": 30000},
+            }
+
+    monkeypatch.setattr(bedrock, "_client", lambda region: Fake())
+    resp = client.post("/v1/chat/completions", json={
+        "model": "claude-sonnet-5", "messages": [{"role": "user", "content": "ping"}],
+    })
+    assert resp.status_code == 200
+    row = _ledger(tmp_path)[0]
+    assert row["prompt_tokens"] == 50004
+    assert row["cached_tokens"] == 20000
+    assert row["cache_write_tokens"] == 30000
 
 
 # ---- upstream request id (ORG-171 backstop C) ----------------------------------

@@ -165,6 +165,7 @@ def test_bedrock_stream_events_seq_and_usage_event(cap, monkeypatch):
     assert fr[1][1] == {"seq": 1, "request_id": rid, "delta": "think", "redacted": False}
     assert "".join(d["delta"] for e, d in fr if e == "text") == "Hello"
     assert fr[-2][1]["tokens_in"] == 27 and fr[-2][1]["tokens_out"] == 3
+    assert (fr[-2][1]["cache_read_tokens"], fr[-2][1]["cache_write_tokens"]) == (20, 0)
     assert "cost_estimate" in fr[-2][1]
     assert fr[-1][1]["finish_reason"] == "stop"
     # The upstream got the public model mapped to the Bedrock id.
@@ -726,3 +727,39 @@ def test_invalid_auth_mode_is_refused(monkeypatch):
     with pytest.raises(Exception):
         get_settings()
     get_settings.cache_clear()
+
+
+# ---- cache tokens are never billed as input (pricing revision 5, 2026-12-04) ----------
+
+@pytest.mark.parametrize("usage,expected", [
+    # Bedrock Converse via bedrock._usage: prompt_tokens includes read + write.
+    ({"prompt_tokens": 1130, "completion_tokens": 5, "cache_read_input_tokens": 1000,
+      "cache_write_input_tokens": 100, "prompt_tokens_details": {"cached_tokens": 1000}},
+     (30, 5, 1000, 100)),
+    # Anthropic-shaped field name for a cache write.
+    ({"prompt_tokens": 140, "completion_tokens": 1, "cache_creation_input_tokens": 40},
+     (100, 1, 0, 40)),
+    # OpenAI-shaped (Mantle Responses, openai_compat): cached share only, no write charge.
+    ({"prompt_tokens": 50, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 30}},
+     (20, 2, 30, 0)),
+    # Responses-API names.
+    ({"input_tokens": 9, "output_tokens": 4}, (9, 4, 0, 0)),
+])
+def test_split_usage_keeps_cache_tokens_out_of_input(usage, expected):
+    u = bs.split_usage(usage)
+    assert (u["tokens_in"], u["tokens_out"], u["cache_read_tokens"], u["cache_write_tokens"]) == expected
+    # Nothing is lost and nothing is counted twice.
+    assert u["tokens_in"] + u["cache_read_tokens"] + u["cache_write_tokens"] == u["prompt_total"]
+
+
+def test_bedrock_cache_write_reaches_the_usage_event_apart_from_input(cap, monkeypatch):
+    rt, pub = cap
+    events = BEDROCK_EVENTS[:-1] + [
+        {"metadata": {"usage": {"inputTokens": 30, "outputTokens": 5, "totalTokens": 1135,
+                                "cacheReadInputTokens": 1000, "cacheWriteInputTokens": 100}}}]
+    monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(events))
+    r = client.post("/v1/chat/stream", json=body(), headers=auth())
+    usage = [d for e, d in frames(r.text) if e == "usage"][0]
+    assert (usage["tokens_in"], usage["cache_read_tokens"], usage["cache_write_tokens"]) == (1130, 1000, 100)
+    (ev,) = pub.events
+    assert (ev["tokens_in"], ev["cache_read_tokens"], ev["cache_write_tokens"], ev["tokens_out"]) == (30, 1000, 100, 5)

@@ -116,6 +116,17 @@ class Settings(BaseSettings):
     # gateway logs an error. It keeps serving (tokens expire within 15 minutes).
     state_stale_s: int = _env("STATE_STALE_S", 300)
 
+    # ── Organization pool spend cap (OX_AI_PROD_BETA_PLAN phase 3 step 6; ZMC section 7 step 2) ──
+    # One pool for the organization, provider cost in USD, reset at 00:00 UTC.
+    # Above the cap, /v1/chat/stream answers 429 org_spend_cap_reached + Retry-After.
+    # Daily value first; else monthly / days in the month; both 0 = guard off.
+    # Default 20 USD a day: a beta safety guard (2 users). The ZMC free tier later
+    # sets ORG_SPEND_CAP_DAILY_USD=0 and ORG_SPEND_CAP_MONTHLY_USD=100 (B_month).
+    org_spend_cap_daily_usd: float = _env("ORG_SPEND_CAP_DAILY_USD", 20.0)
+    org_spend_cap_monthly_usd: float = _env("ORG_SPEND_CAP_MONTHLY_USD", 0.0)
+    # Optional: keep the day's total over a task restart (a path on a volume).
+    org_spend_state_file: str = _env("ORG_SPEND_STATE_FILE", "")
+
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 
     @property

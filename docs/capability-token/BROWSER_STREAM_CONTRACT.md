@@ -16,7 +16,7 @@ Response: `200 text/event-stream`. Each frame is `event: <type>` + `data: <json>
 | `thinking` | `delta` (string), `redacted` (bool) | UI shows collapsed; `redacted=true` has empty delta |
 | `tool_call` | `id`, `name`, `arguments` (JSON string, may arrive in several frames with `partial=true`) | |
 | `tool_result` | `id`, `ok` (bool), `output` (string, capped) | server-side tool loop only |
-| `usage` | `tokens_in`, `tokens_out`, `cost_estimate` | last frame before `done`; informational, not the bill |
+| `usage` | `tokens_in`, `tokens_out`, `cache_read_tokens`, `cache_write_tokens`, `cost_estimate` | last frame before `done`; informational, not the bill. `tokens_in` is the whole prompt (cache included); the two cache fields give the cached share (added 2026-12-04; older gateways omit them) |
 | `error` | `code`, `message`, `retryable` (bool) | terminal. `code` in: `rate_limited`, `upstream_error`, `spend_cap_reached`, `token_expired`, `internal` |
 | `done` | `finish_reason` (`stop` `length` `tool_calls`) | terminal. Failures use the `error` event, never `done`. |
 

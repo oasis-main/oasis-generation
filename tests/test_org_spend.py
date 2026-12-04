@@ -147,3 +147,27 @@ def test_stream_off_when_cap_zero(cap, monkeypatch):
 def test_health_shows_pool(cap):
     h = client.get("/health").json()
     assert h["org_spend"]["enabled"] is True and h["org_spend"]["cap_usd"] == 20.0
+
+
+# ---- usage log line (phase 6 item 1 input) ----------------------------------------
+
+def test_each_metered_call_prints_one_usage_line(cap, monkeypatch, capsys):
+    monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(BEDROCK_EVENTS))
+    r = client.post("/v1/chat/stream", json=body(model="claude-sonnet-5"), headers=auth())
+    assert r.status_code == 200
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("OASIS_USAGE ")]
+    assert len(lines) == 1
+    rec = json.loads(lines[0][len("OASIS_USAGE "):])
+    assert rec["sub"] == "user_1" and rec["status"] == "ok" and rec["model"] == "claude-sonnet-5"
+    assert (rec["tokens_in"], rec["tokens_out"], rec["cache_read_tokens"]) == (7, 3, 20)
+    assert rec["provider_cost_usd"] > 0 and rec["usage_estimated"] is False
+    # No message text in the line.
+    assert "content" not in rec and "messages" not in rec
+
+
+def test_refused_call_prints_no_usage_line(cap, monkeypatch, capsys):
+    rt, _ = cap
+    rt.org_spend = OrgSpendPool(daily_usd=1e-9, clock=rt.clock)
+    rt.org_spend.add(1)
+    client.post("/v1/chat/stream", json=body(), headers=auth())
+    assert "OASIS_USAGE " not in capsys.readouterr().out

@@ -662,7 +662,9 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
             extra["usage_estimated"] = True
         # Organization pool (phase 3 step 6): count the provider cost before the
         # event build, so a failure below still counts the spend.
-        rt.org_spend.add_usage(entry.public_id, u)
+        cost = rt.org_spend.add_usage(entry.public_id, u)
+        usage_log_line(claims["sub"], request_id, entry.public_id, status, u, cost,
+                       estimated=bool(extra.get("usage_estimated")), now=rt.clock())
         if tr.upstream_request_id:
             extra["upstream_request_id"] = tr.upstream_request_id
         rt.meter.emit(build_usage_event(
@@ -674,6 +676,28 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
             status=status, streamed=True, **extra))
     except Exception:  # noqa: BLE001
         logger.exception("usage event build failed request_id=%s", request_id)
+
+
+USAGE_LOG_PREFIX = "OASIS_USAGE "
+
+
+def usage_log_line(sub: str, request_id: str, model: str, status: str, u: dict, cost_usd: float,
+                   *, estimated: bool, now: float) -> None:
+    """One stdout line for each metered call (OX_AI_PROD_BETA_PLAN phase 6 item 1).
+
+    The ECS log driver copies stdout to CloudWatch Logs. oasis-auth's daily billing
+    check counts these lines for each user and compares them with the stored usage
+    rows. This count does not depend on the MQTT broker (off in prod, plan A). The
+    line has ids and token counts only: no prompt, no answer, no token claims."""
+    try:
+        rec = {"ts": _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat(), "sub": sub,
+               "request_id": request_id, "model": model, "status": status,
+               "tokens_in": u["tokens_in"], "tokens_out": u["tokens_out"],
+               "cache_read_tokens": u["cache_read_tokens"], "cache_write_tokens": u["cache_write_tokens"],
+               "provider_cost_usd": round(cost_usd, 6), "usage_estimated": estimated}
+        print(USAGE_LOG_PREFIX + json.dumps(rec, separators=(",", ":")), flush=True)
+    except Exception:  # noqa: BLE001 - never fail a call for a log line
+        logger.exception("usage log line failed request_id=%s", request_id)
 
 
 KEEPALIVE_S = 15.0

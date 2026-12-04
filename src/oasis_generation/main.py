@@ -728,6 +728,12 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
         raise ApiError(429, "spend_cap_reached", "the monthly spend cap is reached",
                        headers={"Retry-After": str(browser_stream.seconds_to_next_month(rt.clock()))})
     browser_stream.require_scope(claims, "gen:chat")
+    if rt.org_spend.blocked():
+        # Organization pool spend cap (OX_AI_PROD_BETA_PLAN phase 3 step 6): a guard
+        # for the whole organization that does not depend on auth or the broker.
+        raise ApiError(429, "org_spend_cap_reached",
+                       "the service spend limit for today is reached; retry after 00:00 UTC",
+                       headers={"Retry-After": str(rt.org_spend.retry_after())})
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     req = browser_stream.parse_body(raw)
     entry = resolve(req.model)

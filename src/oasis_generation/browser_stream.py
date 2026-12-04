@@ -42,6 +42,7 @@ from .capability import (AUD_GEN, AuthState, JwksCache, http_fetch_jwks, peek_ki
 from .catalog import CatalogEntry
 from .config import Settings
 from .metering import MqttBridge, UsageMeter, build_usage_event, unique_client_id
+from .org_spend import OrgSpendPool
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,9 @@ class CapabilityRuntime:
         self.meter = UsageMeter(publisher, settings.usage_spool_dir, settings.usage_spool_max,
                                 clock=clock)
         self.bridge: MqttBridge | None = None
+        self.org_spend = OrgSpendPool(settings.org_spend_cap_daily_usd,
+                                      settings.org_spend_cap_monthly_usd,
+                                      settings.org_spend_state_file, clock=clock)
         # Backstop A: once the gateway runs for real (start_bridge), metered
         # routes wait for auth's first state snapshot. A bare runtime (tests,
         # tools) does not require one.
@@ -148,6 +152,7 @@ class CapabilityRuntime:
             "blocked_count": self.state.blocked_count(),
             "spool_count": self.meter.spool_count(),
             "metering_available": self.meter.available(),
+            "org_spend": self.org_spend.health(),
         }
 
     def start_bridge(self, settings: Settings) -> None:
@@ -655,6 +660,9 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
                  "tokens_out": _estimate_tokens(tr.chars_out),
                  "cache_read_tokens": 0, "cache_write_tokens": 0}
             extra["usage_estimated"] = True
+        # Organization pool (phase 3 step 6): count the provider cost before the
+        # event build, so a failure below still counts the spend.
+        rt.org_spend.add_usage(entry.public_id, u)
         if tr.upstream_request_id:
             extra["upstream_request_id"] = tr.upstream_request_id
         rt.meter.emit(build_usage_event(

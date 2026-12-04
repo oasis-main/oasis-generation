@@ -427,7 +427,14 @@ def split_usage(u: dict | None) -> dict | None:
     if read is None:
         read = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
     read = num(read)
-    write = num(u.get("cache_write_input_tokens"))
+    # Bedrock (bedrock._usage) sends cache_write_input_tokens; an Anthropic-shaped
+    # upstream sends cache_creation_input_tokens. Both are cache WRITES and are
+    # billed at the cache-write rate, never as input. OpenAI-shaped upstreams
+    # (Mantle Responses, openai_compat) have no write charge: 0.
+    write = u.get("cache_write_input_tokens")
+    if write is None:
+        write = u.get("cache_creation_input_tokens")
+    write = num(write)
     return {"prompt_total": prompt, "tokens_in": max(0, prompt - read - write), "tokens_out": out,
             "cache_read_tokens": read, "cache_write_tokens": write}
 
@@ -603,8 +610,13 @@ async def stream_session(
         for event, data in tr.finish_events():
             yield frame(event, **data)
         u = split_usage(tr.usage)
+        # tokens_in stays the whole prompt (cache included) for older clients;
+        # the cache share is also given apart.
         yield frame("usage", tokens_in=u["prompt_total"] if u else None,
-                    tokens_out=u["tokens_out"] if u else None, cost_estimate=None)
+                    tokens_out=u["tokens_out"] if u else None,
+                    cache_read_tokens=u["cache_read_tokens"] if u else None,
+                    cache_write_tokens=u["cache_write_tokens"] if u else None,
+                    cost_estimate=None)
         status = "ok"
         yield frame("done", finish_reason=tr.done_reason())
     except UpstreamError as exc:

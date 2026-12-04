@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pydantic import BaseModel
 
-from . import bedrock, browser_stream, mantle, wiring
+from . import bedrock, browser_stream, mantle, panel, wiring
 from .browser_stream import ApiError
 from .capability import check_inference_allowed, check_jwks_url
 from .byok import ByokError
@@ -705,9 +705,10 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
 
 
 # ---- Browser stream (ORG-171) ------------------------------------------------
-@app.post("/v1/chat/stream")
-async def chat_stream(request: Request, settings: Settings = Depends(get_settings)):
-    """BROWSER_STREAM_CONTRACT.md: capability token, SSE events, metered."""
+async def _metered_caller(request: Request, settings: Settings):
+    """The checks every metered browser route makes before it reads the body:
+    capability on, same origin, token, billing (402/403), auth state, the spend-cap
+    block (429) and scope gen:chat. Returns (runtime, claims)."""
     if not settings.capability_enabled:
         raise ApiError(404, "not_found", "capability auth is not enabled on this gateway")
     rt = browser_stream.runtime(settings)
@@ -728,6 +729,13 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
         raise ApiError(429, "spend_cap_reached", "the monthly spend cap is reached",
                        headers={"Retry-After": str(browser_stream.seconds_to_next_month(rt.clock()))})
     browser_stream.require_scope(claims, "gen:chat")
+    return rt, claims
+
+
+@app.post("/v1/chat/stream")
+async def chat_stream(request: Request, settings: Settings = Depends(get_settings)):
+    """BROWSER_STREAM_CONTRACT.md: capability token, SSE events, metered."""
+    rt, claims = await _metered_caller(request, settings)
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     req = browser_stream.parse_body(raw)
     entry = resolve(req.model)
@@ -745,6 +753,42 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
     return StreamingResponse(
         browser_stream.with_keepalive(gen), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": request_id})
+
+
+@app.post("/v1/chat/panel")
+async def chat_panel(request: Request, settings: Settings = Depends(get_settings)):
+    """Model panel (panel.py): one prompt, 2..N models in parallel, one SSE stream.
+
+    Needs a panel token from oasis-auth POST /capability/panel_token (auth checked
+    the spend cap against the whole panel). Every check runs before the first
+    upstream call; the panel token is marked used only when the stream starts."""
+    rt, claims = await _metered_caller(request, settings)
+    raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
+    preq = panel.parse_body(raw, ApiError)
+    panel.check_grant(claims, preq, ApiError)
+    entries = []
+    for m in preq.models:
+        entry = resolve(m)
+        if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
+            raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
+        entries.append(entry)
+    if not rt.meter.available():
+        raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
+                       headers={"Retry-After": "30"})
+    if not rt.claim(claims["sub"], preq.client_request_id):
+        raise ApiError(409, "request_in_flight", "a request with this client_request_id is still running")
+    if not rt.panel_grants.use(claims["jti"], claims["exp"]):
+        rt.release(claims["sub"], preq.client_request_id)
+        raise ApiError(409, "panel_grant_used", "this panel token was already used; get a new one")
+    panel_id = panel.new_panel_id()
+    request.state.served_by = "local"
+    gen = panel.panel_session(
+        rt=rt, settings=settings, entries=entries, req=preq, claims=claims, panel_id=panel_id,
+        stream_session=browser_stream.stream_session, new_request_id=browser_stream.new_request_id,
+        served_by=lambda e: browser_stream._BACKEND_LABELS[e.backend][1])
+    return StreamingResponse(
+        browser_stream.with_keepalive(gen), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Panel-Id": panel_id})
 
 
 # ---- X endpoints (GEN-008) -------------------------------------------------

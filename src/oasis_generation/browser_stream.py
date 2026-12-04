@@ -97,6 +97,9 @@ class CapabilityRuntime:
         self._state_warned: set[str] = set()
         self.stale_after_s = settings.upstream_timeout_s + 60
         self._inflight: dict[tuple[str, str], float] = {}
+        # Model panel: panel-token jti values already used (panel.PanelGrants).
+        from .panel import PanelGrants
+        self.panel_grants = PanelGrants(clock=clock)
 
     def claim(self, sub: str, crid: str) -> bool:
         """Record (sub, client_request_id) as running; False if it already runs.
@@ -574,8 +577,13 @@ async def stream_session(
     *, rt: CapabilityRuntime, settings: Settings, entry: CatalogEntry, req: StreamRequest,
     claims: dict, request_id: str,
     source_factory: Callable[[CatalogEntry, dict, Settings], AsyncIterator[dict]] = upstream_chunks,
+    frame_extra: dict | None = None, meter_extra: dict | None = None, release: bool = True,
 ) -> AsyncIterator[bytes]:
-    """The SSE body. Exactly one of done / error ends it; usage is metered in `finally`."""
+    """The SSE body. Exactly one of done / error ends it; usage is metered in `finally`.
+
+    Model panel (panel.py): `frame_extra` is added to every frame (panel_id,
+    panel_index), `meter_extra` to the usage event, and `release=False` leaves the
+    client_request_id claim to the panel session, which runs several of these."""
     backend, served_by = _BACKEND_LABELS[entry.backend]
     body: dict[str, Any] = {"model": entry.public_id, "messages": req.messages, "stream": True,
                             "stream_options": {"include_usage": True}}
@@ -588,7 +596,7 @@ async def stream_session(
 
     def frame(event: str, **data) -> bytes:
         nonlocal seq
-        b = _frame(event, seq, request_id, data)
+        b = _frame(event, seq, request_id, {**data, **(frame_extra or {})})
         seq += 1
         return b
 
@@ -633,17 +641,19 @@ async def stream_session(
         status = "error"
         yield frame("error", code="internal", message="internal gateway error", retryable=True)
     finally:
-        rt.release(claims["sub"], req.client_request_id)
+        if release:
+            rt.release(claims["sub"], req.client_request_id)
         if called:
-            _meter(rt, entry, req, claims, request_id, backend, served_by, tr, status)
+            _meter(rt, entry, req, claims, request_id, backend, served_by, tr, status, meter_extra)
 
 
 def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claims: dict,
-           request_id: str, backend: str, served_by: str, tr: Translator, status: str) -> None:
+           request_id: str, backend: str, served_by: str, tr: Translator, status: str,
+           meter_extra: dict | None = None) -> None:
     """One usage event per upstream call. Never raises (the meter spools on failure)."""
     try:
         u = split_usage(tr.usage)
-        extra = {}
+        extra = dict(meter_extra or {})
         if u is None:
             # The upstream never sent its usage block (stopped or failed call).
             # Bill an estimate (4 characters per token) rather than nothing, and

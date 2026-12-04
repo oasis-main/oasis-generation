@@ -1,0 +1,230 @@
+"""Model panel: POST /v1/chat/panel (panel.py).
+
+The cap itself is checked by oasis-auth (POST /capability/panel_token); here the
+gateway must refuse any panel that the auth grant does not cover, BEFORE any
+upstream call, and must bill one usage event for each model.
+"""
+import asyncio
+import threading
+
+import pytest
+
+from oasis_generation import bedrock, catalog, panel
+from oasis_generation import browser_stream as bs
+from oasis_generation.config import get_settings
+
+from test_browser_stream import BEDROCK_EVENTS, FakeBedrock, auth, cap, client, frames, token  # noqa: F401
+
+SONNET, OPUS, HAIKU = "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"
+MSGS = [{"role": "user", "content": "Compare two plans."}]
+
+
+def grant(models=(SONNET, OPUS), prompt_tokens=100):
+    return {"models": list(models), "prompt_tokens": prompt_tokens, "estimate_credits": "0.2"}
+
+
+def ptoken(**over):
+    over.setdefault("panel", grant())
+    return token(**over)
+
+
+def pbody(models=(SONNET, OPUS), **over):
+    b = {"models": list(models), "messages": MSGS, "client_request_id": "crid-1"}
+    b.update(over)
+    return b
+
+
+class ByModel:
+    """A Bedrock client that answers each model id with its own fake."""
+
+    def __init__(self, fail=()):
+        self.fail = set(fail)
+        self.calls = []
+
+    def converse_stream(self, **kw):
+        self.calls.append(kw["modelId"])
+        public = kw["modelId"].removeprefix("us.anthropic.")
+        f = FakeBedrock(exc=RuntimeError("ValidationException: bad")) if public in self.fail else FakeBedrock(BEDROCK_EVENTS)
+        return f.converse_stream(**kw)
+
+
+@pytest.fixture
+def up(monkeypatch):
+    fake = ByModel()
+    monkeypatch.setattr(bedrock, "_client", lambda region: fake)
+    return fake
+
+
+def by_index(fr):
+    out = {}
+    for e, d in fr:
+        if "panel_index" in d:
+            out.setdefault(d["panel_index"], []).append((e, d))
+    return out
+
+
+# ---- the happy path ---------------------------------------------------------------
+
+def test_two_models_one_stream_one_usage_event_each(cap, up):
+    rt, pub = cap
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken()))
+    assert r.status_code == 200, r.text
+    fr = frames(r.text)
+    assert fr[0][0] == "panel_start" and fr[-1][0] == "panel_done"
+    start = fr[0][1]
+    pid = start["panel_id"]
+    assert pid.startswith("pnl_") and r.headers["x-panel-id"] == pid
+    assert [(x["panel_index"], x["model"], x["provider"], x["served_by"]) for x in start["responses"]] == [
+        (0, SONNET, "anthropic", "bedrock"), (1, OPUS, "anthropic", "bedrock")]
+    assert fr[-1][1] == {"panel_id": pid, "ok": 2, "failed": 0}
+    per = by_index(fr)
+    for i in (0, 1):
+        kinds = [e for e, _ in per[i]]
+        assert kinds == ["start", "thinking", "text", "text", "usage", "done"]
+        assert [d["seq"] for _, d in per[i]] == list(range(6))  # own seq from 0
+        assert {d["request_id"] for _, d in per[i]} == {start["responses"][i]["request_id"]}
+        assert all(d["panel_id"] == pid for _, d in per[i])
+    assert start["responses"][0]["request_id"] != start["responses"][1]["request_id"]
+    assert sorted(up.calls) == sorted(["us.anthropic." + SONNET, "us.anthropic." + OPUS])
+    # One usage event for each model, each at its own model.
+    assert sorted((e["model"], e["panel_index"], e["status"]) for e in pub.events) == [
+        (OPUS, 1, "ok"), (SONNET, 0, "ok")]
+    assert all(e["panel_id"] == pid and e["panel_size"] == 2 for e in pub.events)
+    assert rt.claim("user_1", "crid-1")  # released
+
+
+def test_one_model_fails_the_other_goes_on_and_both_are_billed(cap, monkeypatch):
+    rt, pub = cap
+    monkeypatch.setattr(bedrock, "_client", lambda region: ByModel(fail={OPUS}))
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken()))
+    fr = frames(r.text)
+    per = by_index(fr)
+    assert [e for e, _ in per[0]][-1] == "done"
+    assert [e for e, _ in per[1]] == ["start", "error"]
+    assert fr[-1][1]["ok"] == 1 and fr[-1][1]["failed"] == 1
+    assert sorted((e["model"], e["status"]) for e in pub.events) == [(OPUS, "error"), (SONNET, "ok")]
+
+
+def test_max_tier_ten_models(cap, up):
+    models = [m.public_id for m in catalog.enabled_models() if m.backend == "bedrock" and m.public_id.startswith("claude")]
+    models = (models * 2)[:10]
+    models = list(dict.fromkeys(models))
+    assert len(models) >= 9  # the catalog has 9 Claude ids today
+    tok = ptoken(tier="max", panel=grant(models))
+    r = client.post("/v1/chat/panel", json=pbody(models), headers=auth(tok))
+    assert r.status_code == 200
+    assert frames(r.text)[-1][1]["ok"] == len(models)
+
+
+# ---- refusals before any upstream call ------------------------------------------------
+
+@pytest.mark.parametrize("tok_over,body_over,status,code", [
+    ({"panel": None}, {}, 403, "panel_grant_required"),
+    ({"panel": grant((SONNET, HAIKU))}, {}, 403, "panel_grant_mismatch"),
+    ({"panel": grant((SONNET, OPUS, HAIKU, "claude-opus-5", "claude-sonnet-5"))}, {"models": list((SONNET, OPUS, HAIKU, "claude-opus-5", "claude-sonnet-5"))}, 400, "panel_size"),  # 5 > personal limit 4
+    ({}, {"models": [SONNET]}, 400, "panel_size"),
+    ({}, {"models": [SONNET, SONNET]}, 400, "panel_size"),
+    ({"panel": grant(prompt_tokens=1)}, {"messages": [{"role": "user", "content": "x" * 20_000}]}, 403,
+     "panel_grant_mismatch"),
+    ({}, {"tools": [{"name": "t"}]}, 400, "bad_request"),
+    ({"tier": "free", "scopes": ["gen:models"]}, {}, 402, "payment_required"),
+])
+def test_refused_before_any_call(cap, up, tok_over, body_over, status, code):
+    over = dict(tok_over)
+    if over.get("panel", 0) is None:
+        over.pop("panel")
+        tok = token(**over)
+    else:
+        tok = ptoken(**over)
+    rt, pub = cap
+    r = client.post("/v1/chat/panel", json=pbody(**body_over), headers=auth(tok))
+    assert r.status_code == status, r.text
+    assert r.json()["error"]["code"] == code
+    assert up.calls == [] and pub.events == []
+
+
+def test_panel_token_is_used_one_time(cap, up):
+    tok = ptoken()
+    assert client.post("/v1/chat/panel", json=pbody(), headers=auth(tok)).status_code == 200
+    r = client.post("/v1/chat/panel", json=pbody(client_request_id="crid-2"), headers=auth(tok))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "panel_grant_used"
+    assert len(up.calls) == 2  # only the first panel ran
+
+
+def test_blocked_user_is_429(cap, up):
+    rt, _ = cap
+    rt.state.apply_billing({"sub": "user_1", "state": "blocked"})
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken()))
+    assert r.status_code == 429 and r.json()["error"]["code"] == "spend_cap_reached"
+    assert up.calls == []
+
+
+def test_unknown_model_404(cap, up):
+    tok = ptoken(panel=grant((SONNET, "no-such-model")))
+    r = client.post("/v1/chat/panel", json=pbody((SONNET, "no-such-model")), headers=auth(tok))
+    assert r.status_code == 404 and up.calls == []
+
+
+def test_grant_order_does_not_matter(cap, up):
+    r = client.post("/v1/chat/panel", json=pbody((OPUS, SONNET)), headers=auth(ptoken()))
+    assert r.status_code == 200
+
+
+# ---- stop -------------------------------------------------------------------------
+
+def test_stop_cancels_every_model_and_bills_each_as_stopped(cap, monkeypatch):
+    rt, pub = cap
+    gate = threading.Event()
+    fakes = []
+
+    def make(region):
+        class C:
+            def converse_stream(self, **kw):
+                f = FakeBedrock(BEDROCK_EVENTS, gate=gate)
+                fakes.append(f)
+                return f.converse_stream(**kw)
+        return C()
+
+    monkeypatch.setattr(bedrock, "_client", make)
+    settings = get_settings()
+    preq = panel.parse_body(pbody(), bs.ApiError)
+    assert rt.claim("user_1", preq.client_request_id)
+    claims = {"sub": "user_1", "jti": "j", "allowance_ref": "a"}
+    entries = [catalog.resolve(SONNET), catalog.resolve(OPUS)]
+
+    async def scenario():
+        gen = panel.panel_session(rt=rt, settings=settings, entries=entries, req=preq, claims=claims,
+                                  panel_id="pnl_t", stream_session=bs.stream_session,
+                                  new_request_id=bs.new_request_id, served_by=lambda e: "bedrock")
+        got = [await gen.__anext__() for _ in range(5)]  # panel_start + start/thinking of both
+        await gen.aclose()  # Stop
+        gate.set()
+        await asyncio.sleep(0.3)
+        return got
+
+    got = asyncio.run(scenario())
+    assert got[0].startswith(b"event: panel_start")
+    assert sorted(e["status"] for e in pub.events) == ["stopped", "stopped"]
+    assert all(f.stream.closed for f in fakes)
+    assert rt.claim("user_1", preq.client_request_id)  # released
+
+
+# ---- helpers ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("model,lab", [("claude-opus-5-5", "anthropic"), ("gpt-6.1-sol", "openai"),
+                                       ("glm-5", "zhipu"), ("llama3-3-70b", "meta"), ("nova-micro", "unknown")])
+def test_provider_of(model, lab):
+    assert panel.provider_of(model) == lab
+
+
+@pytest.mark.parametrize("tier,limit", [("free", 0), ("personal", 4), ("pro", 4), ("payg", 4), ("max", 10)])
+def test_panel_limit(tier, limit):
+    assert panel.panel_limit(tier) == limit
+
+
+def test_grants_expire():
+    now = [1000.0]
+    g = panel.PanelGrants(clock=lambda: now[0])
+    assert g.use("a", 1100) and not g.use("a", 1100)
+    now[0] = 1100 + 121
+    assert g.use("a", 1400)

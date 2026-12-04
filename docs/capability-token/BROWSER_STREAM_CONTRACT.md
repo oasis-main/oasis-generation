@@ -47,3 +47,37 @@ Each model has `capabilities.supports_client_tools` (bool). Send a `tools` array
 Open item (needs one decision with Hello World): the UI proposes the Vercel AI SDK UI message stream. Choose one: (a) this contract, as is; or (b) the AI SDK protocol, with a thin adapter in oasis-ai that maps these events to it. Until chosen, Hello World builds against this file. The choice is made by changing this file by PR.
 
 Mock: serve the table above from a static file; the mock must emit one stream per event type and one pre-stream response per status.
+
+## Model panel: `POST /v1/chat/panel` (O-X AI, added 2026-12-04)
+
+Design: oasis-cloud `.swarm/OX_AI_MODEL_PANEL_DESIGN.md`. Code: `src/oasis_generation/panel.py`.
+
+One prompt goes to 2 or more models in parallel. Paid tiers only. Limit 4 models; 10 on tier `max`.
+
+Token: a panel token from oasis-auth `POST /capability/panel_token` (body `{"models": [..], "prompt_tokens": n}`,
+Firebase ID token). Auth checks the spend cap against the whole panel and signs a 120 s capability token with the
+claim `panel: {"models", "prompt_tokens", "estimate_credits"}`. `prompt_tokens` is the length of the JSON of the
+`messages` array (no spaces) divided by 4, rounded up. The gateway uses each panel token one time.
+
+Request JSON: `{"models": ["<id>", ..], "messages": [..], "client_request_id": "<uuid>"}`. No `tools`.
+
+Response: one `text/event-stream`. Frames:
+
+| event | data | notes |
+|---|---|---|
+| `panel_start` | `panel_id`, `responses: [{panel_index, model, provider, served_by, request_id}]` | first frame; no `seq` |
+| any event of the table above | the normal data plus `panel_id`, `panel_index` | each model has its own `request_id` and `seq` from 0, and ends with its own `done` or `error` |
+| `panel_done` | `panel_id`, `ok`, `failed` | last frame; no `seq` |
+
+A model that fails does not stop the others. Closing the stream stops every model; each is billed for the tokens
+used. Usage: one usage event for each model, with `panel_id`, `panel_index`, `panel_size`.
+
+Errors before the stream (besides the `/v1/chat/stream` errors):
+
+| status | code | meaning |
+|---|---|---|
+| 400 | `panel_size` | fewer than 2, more than the tier limit, or a model two times (`min_models`, `max_models` in the body) |
+| 402 | `panel_requires_paid_plan` | not a paid tier |
+| 403 | `panel_grant_required` | the token has no `panel` claim |
+| 403 | `panel_grant_mismatch` | other models than the claim, or a prompt more than 25% + 1,000 tokens larger than the claim |
+| 409 | `panel_grant_used` | the panel token was already used |

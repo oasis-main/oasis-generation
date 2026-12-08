@@ -11,7 +11,7 @@ its own request_id and its own seq from 0. Two panel frames frame the stream:
 
 The gateway has no price table and no month charges, so it does not price the
 panel. oasis-auth POST /capability/panel_token checks the spend cap against the
-whole panel and signs a 120 s capability token with a `panel` claim:
+whole panel and signs a 180 s capability token with a `panel` claim:
 {"models": [...], "prompt_tokens": n, "max_tokens": {model: n}, "estimate_credits": "x"}.
 This route runs only with such a token, only the models in the claim, only a
 prompt about the size the claim was priced for, and each panel token only one

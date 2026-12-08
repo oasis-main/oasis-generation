@@ -578,17 +578,23 @@ async def stream_session(
     claims: dict, request_id: str,
     source_factory: Callable[[CatalogEntry, dict, Settings], AsyncIterator[dict]] = upstream_chunks,
     frame_extra: dict | None = None, meter_extra: dict | None = None, release: bool = True,
+    max_tokens: int | None = None, report: dict | None = None,
 ) -> AsyncIterator[bytes]:
     """The SSE body. Exactly one of done / error ends it; usage is metered in `finally`.
 
     Model panel (panel.py): `frame_extra` is added to every frame (panel_id,
     panel_index), `meter_extra` to the usage event, and `release=False` leaves the
-    client_request_id claim to the panel session, which runs several of these."""
+    client_request_id claim to the panel session, which runs several of these.
+    `max_tokens` is sent upstream as the output limit (the panel token priced
+    exactly this value). `report`, when given, gets the final `status` and the
+    `billed_tokens` of the usage event."""
     backend, served_by = _BACKEND_LABELS[entry.backend]
     body: dict[str, Any] = {"model": entry.public_id, "messages": req.messages, "stream": True,
                             "stream_options": {"include_usage": True}}
     if req.tools:
         body["tools"] = req.tools
+    if max_tokens is not None:
+        body["max_tokens"] = int(max_tokens)
     tr = Translator()
     seq = 0
     status = "error"
@@ -643,14 +649,19 @@ async def stream_session(
     finally:
         if release:
             rt.release(claims["sub"], req.client_request_id)
+        billed = None
         if called:
-            _meter(rt, entry, req, claims, request_id, backend, served_by, tr, status, meter_extra)
+            billed = _meter(rt, entry, req, claims, request_id, backend, served_by, tr, status, meter_extra)
+        if report is not None:
+            report["status"] = status
+            report["billed_tokens"] = billed
 
 
 def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claims: dict,
            request_id: str, backend: str, served_by: str, tr: Translator, status: str,
-           meter_extra: dict | None = None) -> None:
-    """One usage event per upstream call. Never raises (the meter spools on failure)."""
+           meter_extra: dict | None = None) -> int | None:
+    """One usage event per upstream call. Never raises (the meter spools on failure).
+    Returns the billed token count (all token types), or None when the event failed."""
     try:
         u = split_usage(tr.usage)
         extra = dict(meter_extra or {})
@@ -674,8 +685,11 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
             tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
             cache_read_tokens=u["cache_read_tokens"], cache_write_tokens=u["cache_write_tokens"],
             status=status, streamed=True, **extra))
+        return int(u["tokens_in"] or 0) + int(u["tokens_out"] or 0) + int(u["cache_read_tokens"] or 0) \
+            + int(u["cache_write_tokens"] or 0)
     except Exception:  # noqa: BLE001
         logger.exception("usage event build failed request_id=%s", request_id)
+        return None
 
 
 KEEPALIVE_S = 15.0

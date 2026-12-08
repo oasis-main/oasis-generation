@@ -12,13 +12,24 @@ its own request_id and its own seq from 0. Two panel frames frame the stream:
 The gateway has no price table and no month charges, so it does not price the
 panel. oasis-auth POST /capability/panel_token checks the spend cap against the
 whole panel and signs a 120 s capability token with a `panel` claim:
-{"models": [...], "prompt_tokens": n, "estimate_credits": "x"}. This route runs
-only with such a token, only the models in the claim, only a prompt about the
-size the claim was priced for, and each panel token only one time. All these
-checks happen before the first upstream call.
+{"models": [...], "prompt_tokens": n, "max_tokens": {model: n}, "estimate_credits": "x"}.
+This route runs only with such a token, only the models in the claim, only a
+prompt about the size the claim was priced for, and each panel token only one
+time. All these checks happen before the first upstream call.
 
-Billing: one usage event for each model (status ok / error / stopped), with
-`panel_id` and `panel_index`. Every response is billed, chosen or not.
+Hard stop on output (Mike, 2026-12-08): auth prices max_tokens[model] output
+tokens for each model at that model's own output rate, and this route sends
+exactly that value upstream as the output limit. The value may not be larger
+than the model's catalog default (CatalogEntry.default_max_tokens). So the
+output cost of a panel cannot pass the estimate that passed the cap check.
+
+Retry (P10): a model that fails before it sends any content, and whose failed
+call billed zero tokens, is called one more time (frames carry attempt=2 and
+retried_after=<error code>). A second failure is sent as the model's error
+frame. A zero-token failure costs nothing, so the retry keeps the hard stop.
+
+Billing: one usage event for each upstream call (status ok / error / stopped),
+with `panel_id` and `panel_index`. Every response is billed, chosen or not.
 """
 
 from __future__ import annotations
@@ -43,23 +54,6 @@ PAID_TIERS = frozenset({"payg", "personal", "pro", "max"})
 # token on both sides; the browser counts the same JSON).
 PROMPT_SLACK_RATIO = 1.25
 PROMPT_SLACK_TOKENS = 1000
-
-# Model id prefix -> the lab that made the model (provenance for the export
-# to O-X Scientific; not the host, which is `served_by`).
-_PROVIDERS = (
-    ("claude-", "anthropic"), ("gpt-", "openai"), ("o1", "openai"), ("o3", "openai"), ("o4", "openai"),
-    ("glm-", "zhipu"), ("gemini-", "google"), ("gemma", "google"), ("llama", "meta"),
-    ("mistral", "mistral"), ("deepseek", "deepseek"), ("qwen", "alibaba"), ("kimi", "moonshot"),
-)
-
-
-def provider_of(model: str) -> str:
-    m = model.lower()
-    for prefix, lab in _PROVIDERS:
-        if m.startswith(prefix):
-            return lab
-    return "unknown"
-
 
 def panel_limit(tier: str) -> int:
     if tier not in PAID_TIERS:
@@ -142,6 +136,22 @@ def check_grant(claims: dict, req: PanelRequest, ApiError) -> None:
         raise ApiError(403, "panel_grant_mismatch", "the prompt is larger than the panel token was priced for")
 
 
+def output_limits(claims: dict, entries: list[CatalogEntry], ApiError) -> dict[str, int]:
+    """max_tokens for each model from the panel claim. Each value must be an
+    integer from 1 to the model's catalog default output limit."""
+    limits = (claims.get("panel") or {}).get("max_tokens")
+    if not isinstance(limits, dict):
+        raise ApiError(403, "panel_grant_mismatch", "the panel token has no output limit for each model")
+    out: dict[str, int] = {}
+    for e in entries:
+        v = limits.get(e.public_id)
+        if type(v) is not int or not 1 <= v <= e.default_max_tokens():
+            raise ApiError(403, "panel_grant_mismatch",
+                           f"the output limit for {e.public_id} must be 1 to {e.default_max_tokens()}")
+        out[e.public_id] = v
+    return out
+
+
 def _panel_frame(event: str, data: dict) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode()
 
@@ -153,50 +163,88 @@ def new_panel_id() -> str:
 _END = object()
 
 
+def _error_code(frame: bytes) -> str:
+    try:
+        data = frame.split(b"\ndata: ", 1)[1].split(b"\n", 1)[0]
+        return str(json.loads(data).get("code") or "error")
+    except (IndexError, ValueError, AttributeError):
+        return "error"
+
+
 async def panel_session(
     *, rt, settings, entries: list[CatalogEntry], req: PanelRequest, claims: dict, panel_id: str,
     stream_session: Callable[..., AsyncIterator[bytes]], new_request_id: Callable[[], str],
-    served_by: Callable[[CatalogEntry], str],
+    served_by: Callable[[CatalogEntry], str], max_tokens: dict[str, int],
 ) -> AsyncIterator[bytes]:
     """The multiplexed SSE body. Closing it (client disconnect, Stop) cancels every model."""
     from .browser_stream import StreamRequest
 
+    n = len(entries)
     request_ids = [new_request_id() for _ in entries]
-    gens = [
-        stream_session(
-            rt=rt, settings=settings, entry=e,
-            req=StreamRequest(e.public_id, req.messages, [], req.client_request_id),
-            claims=claims, request_id=rid, release=False,
-            frame_extra={"panel_id": panel_id, "panel_index": i},
-            meter_extra={"panel_id": panel_id, "panel_index": i, "panel_size": len(entries)},
-        )
-        for i, (e, rid) in enumerate(zip(entries, request_ids))
-    ]
     queue: asyncio.Queue = asyncio.Queue()
-    outcome = ["error"] * len(gens)
+    outcome = ["error"] * n
 
-    async def pump(i: int, gen: AsyncIterator[bytes]) -> None:
+    async def pump(i: int) -> None:
+        e = entries[i]
+        rid = request_ids[i]
+        attempt, retried_after = 1, None
         try:
-            async for b in gen:
-                if b.startswith(b"event: done"):
-                    outcome[i] = "ok"
-                await queue.put(b)
+            while True:
+                report: dict = {}
+                fx: dict = {"panel_id": panel_id, "panel_index": i}
+                mx: dict = {"panel_id": panel_id, "panel_index": i, "panel_size": n}
+                if attempt > 1:
+                    fx.update(attempt=attempt, retried_after=retried_after)
+                    mx.update(attempt=attempt, retried_after=retried_after)
+                gen = stream_session(
+                    rt=rt, settings=settings, entry=e,
+                    req=StreamRequest(e.public_id, req.messages, [], req.client_request_id),
+                    claims=claims, request_id=rid, release=False, frame_extra=fx, meter_extra=mx,
+                    max_tokens=max_tokens[e.public_id], report=report,
+                )
+                held: list[bytes] = []  # start (+ error) while the call has sent no content
+                streaming, err = False, None
+                try:
+                    async for b in gen:
+                        if not streaming:
+                            if b.startswith(b"event: start"):
+                                held.append(b)
+                                continue
+                            if b.startswith(b"event: error") and attempt == 1:
+                                held.append(b)
+                                err = _error_code(b)
+                                continue
+                            streaming = True
+                            for h in held:
+                                await queue.put(h)
+                            held = []
+                        if b.startswith(b"event: done"):
+                            outcome[i] = "ok"
+                        await queue.put(b)
+                finally:
+                    # A model cancelled while its frame waits in the queue: close it,
+                    # so its own `finally` bills it as stopped.
+                    with anyio.CancelScope(shield=True):
+                        await gen.aclose()
+                if not streaming and err is not None and report.get("billed_tokens") == 0:
+                    attempt, retried_after, rid = 2, err, new_request_id()
+                    continue
+                for h in held:
+                    await queue.put(h)
+                return
         finally:
-            # A model cancelled while its frame waits in the queue: close it, so its
-            # own `finally` bills it as stopped.
-            with anyio.CancelScope(shield=True):
-                await gen.aclose()
             queue.put_nowait(_END)
 
     tasks: list[asyncio.Task] = []
     try:
         yield _panel_frame("panel_start", {
             "panel_id": panel_id,
-            "responses": [{"panel_index": i, "model": e.public_id, "provider": provider_of(e.public_id),
-                           "served_by": served_by(e), "request_id": rid}
+            "responses": [{"panel_index": i, "model": e.public_id, "provider": e.provider,
+                           "served_by": served_by(e), "request_id": rid,
+                           "max_tokens": max_tokens[e.public_id]}
                           for i, (e, rid) in enumerate(zip(entries, request_ids))],
         })
-        tasks = [asyncio.create_task(pump(i, g)) for i, g in enumerate(gens)]
+        tasks = [asyncio.create_task(pump(i)) for i in range(n)]
         remaining = len(tasks)
         while remaining:
             item = await queue.get()
@@ -205,13 +253,11 @@ async def panel_session(
                 continue
             yield item
         ok = sum(1 for o in outcome if o == "ok")
-        yield _panel_frame("panel_done", {"panel_id": panel_id, "ok": ok, "failed": len(gens) - ok})
+        yield _panel_frame("panel_done", {"panel_id": panel_id, "ok": ok, "failed": n - ok})
     finally:
         with anyio.CancelScope(shield=True):
             for t in tasks:
                 t.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            for g in gens if not tasks else []:
-                await g.aclose()
         rt.release(claims["sub"], req.client_request_id)

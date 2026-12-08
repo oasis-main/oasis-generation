@@ -1,26 +1,31 @@
-"""Organization pool spend cap with a daily reset (ZMC_FREE_TIER_PLAN.md section 7 step 2).
+"""Organization spend pools with a monthly cap (OX_AI_PROD_BETA_PLAN phase 3 step 6).
 
-One pool for the whole organization, not one per user. The gateway adds the provider
-cost of every metered call on /v1/chat/stream to the pool for the current UTC day.
-When the pool total reaches the cap, the route answers HTTP 429 `org_spend_cap_reached`
-with `Retry-After` = the seconds to the next 00:00 UTC. The pool resets at 00:00 UTC.
+The gateway adds the provider cost of every metered call to one NAMED pool:
 
-Why: the per-user cap in auth (`spend_cap_reached`) needs the state snapshot and the
-usage path from auth. With the MQTT broker off in prod (plan A), that path can lag or
-stop. This pool is a local guard that does not depend on auth or the broker.
+  free     /v1/chat/stream, capability token with tier "free"
+  paid     /v1/chat/stream, any other tier (a paid user is limited by the per-user
+           cap in auth, `spend_cap_reached`, not by the free pool)
+  service  /v1/chat/completions, service token (fleet bots, internal callers)
 
-Cap (Settings):
-  ORG_SPEND_CAP_DAILY_USD    the daily cap in USD. 0 = no daily value given.
-  ORG_SPEND_CAP_MONTHLY_USD  if no daily value: daily cap = monthly / days in the
-                             current month (ZMC section 2: B_day = B_month / days).
-  Both 0 = the guard is off.
-  ORG_SPEND_STATE_FILE       optional JSON file; keeps the day's total over a restart.
+Each pool has its own cap. When a pool is at its cap, the route answers HTTP 429
+`org_spend_cap_reached` with `Retry-After` = the seconds to the next 00:00 UTC (daily
+cap) or to the first day of the next month, 00:00 UTC (monthly cap).
+
+Caps (Settings, USD; 0 = no cap):
+  ORG_SPEND_CAP_MONTHLY_USD  monthly cap of the "free" pool. Default 100.
+  ORG_SPEND_CAP_DAILY_USD    optional daily cap of the "free" pool. Default 0 (off).
+  ORG_SPEND_POOL_CAPS        caps of other pools: "name:monthly[:daily],...", for
+                             example "service:0,paid:500:50". A pool that is not named
+                             has no cap. An entry for "free" replaces the two values above.
+  ORG_SPEND_STATE_FILE       optional JSON file; keeps the day and month totals of each
+                             pool over a restart.
 
 Limits (stated, not hidden):
   - The check runs before the call; the cost is added after the call. One call that
     starts under the cap can end above it (at most one call per running stream).
-  - Each gateway task counts its own pool. With N tasks the real limit is up to N x cap.
-    The beta runs one task.
+  - Each gateway task counts its own pools. With N tasks the real limit is up to N x cap.
+    The beta runs ONE gateway task. Before a second task runs, the counters must move to
+    a shared store (for example a DynamoDB item per pool and month, with an atomic add).
   - The cost is the PROVIDER cost (what AWS bills us), not the price to the user.
 """
 from __future__ import annotations
@@ -100,95 +105,141 @@ def _days_in_month(day: _dt.date) -> int:
     return (nxt - day.replace(day=1)).days
 
 
-class OrgSpendPool:
-    def __init__(self, daily_usd: float = 0.0, monthly_usd: float = 0.0, state_file: str = "",
-                 clock: Callable[[], float] = time.time):
-        self.daily_usd = max(0.0, float(daily_usd or 0.0))
-        self.monthly_usd = max(0.0, float(monthly_usd or 0.0))
-        self.state_file = state_file
-        self.clock = clock
-        self._lock = threading.Lock()
-        self._day = _day(clock())
-        self._spent = 0.0
-        self._calls = 0
-        self._load()
+FREE_POOL = "free"
+PAID_POOL = "paid"
+SERVICE_POOL = "service"
+_POOL_NAME_OK = set("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
-    # ---- cap ----
+
+def _month(d: _dt.date) -> str:
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def seconds_to_next_utc_month(now: float) -> int:
+    d = _dt.datetime.fromtimestamp(now, _dt.timezone.utc)
+    nxt = (d.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+           + _dt.timedelta(days=32)).replace(day=1)
+    return max(1, int(nxt.timestamp() - now))
+
+
+def parse_pool_caps(spec: str) -> dict[str, tuple[float, float]]:
+    """"name:monthly[:daily],..." -> {name: (monthly, daily)}. Bad entries are logged
+    and skipped (a typo must not stop the gateway; the pool then has no cap)."""
+    out: dict[str, tuple[float, float]] = {}
+    for raw in (spec or "").split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        parts = [x.strip() for x in item.split(":")]
+        name = parts[0].lower()
+        try:
+            if not name or not set(name) <= _POOL_NAME_OK or len(parts) not in (2, 3):
+                raise ValueError(item)
+            monthly = float(parts[1] or 0)
+            daily = float(parts[2] or 0) if len(parts) == 3 else 0.0
+            if monthly < 0 or daily < 0 or math.isnan(monthly) or math.isnan(daily):
+                raise ValueError(item)
+        except ValueError:
+            logger.error("ORG_SPEND_POOL_CAPS: entry ignored: %r", item)
+            continue
+        out[name] = (monthly, daily)
+    return out
+
+
+def pool_for_claims(claims: Mapping) -> str:
+    """Pool of a capability-token call on /v1/chat/stream."""
+    return FREE_POOL if claims.get("tier") == FREE_POOL else PAID_POOL
+
+
+class OrgSpendPool:
+    """One named pool: month-to-date and day totals, a monthly cap and a daily cap."""
+
+    def __init__(self, name: str = FREE_POOL, monthly_usd: float = 0.0, daily_usd: float = 0.0,
+                 clock: Callable[[], float] = time.time, on_change: Callable[[], None] | None = None):
+        self.name = name
+        self.monthly_usd = max(0.0, float(monthly_usd or 0.0))
+        self.daily_usd = max(0.0, float(daily_usd or 0.0))
+        self.clock = clock
+        self._on_change = on_change
+        self._lock = threading.Lock()
+        today = _day(clock())
+        self._day, self._month = today, _month(today)
+        self._day_spent = self._month_spent = 0.0
+        self._day_calls = self._month_calls = 0
+
     @property
     def enabled(self) -> bool:
         return self.daily_usd > 0 or self.monthly_usd > 0
 
-    def cap_usd(self, now: float | None = None) -> float:
-        if self.daily_usd > 0:
-            return self.daily_usd
-        if self.monthly_usd > 0:
-            return self.monthly_usd / _days_in_month(_day(self.clock() if now is None else now))
-        return 0.0
-
     # ---- state ----
     def _roll(self, now: float) -> None:
         today = _day(now)
+        if _month(today) != self._month:
+            self._month, self._month_spent, self._month_calls = _month(today), 0.0, 0
         if today != self._day:
-            self._day, self._spent, self._calls = today, 0.0, 0
+            self._day, self._day_spent, self._day_calls = today, 0.0, 0
 
-    def _load(self) -> None:
-        if not self.state_file or not os.path.exists(self.state_file):
-            return
-        try:
-            with open(self.state_file, encoding="utf-8") as fh:
-                d = json.load(fh)
+    def to_state(self) -> dict:
+        return {"day": self._day.isoformat(), "day_spent_usd": self._day_spent,
+                "day_calls": self._day_calls, "month": self._month,
+                "month_spent_usd": self._month_spent, "month_calls": self._month_calls}
+
+    def load_state(self, d: Mapping) -> None:
+        with self._lock:
+            self._roll(self.clock())
+            if d.get("month") == self._month:
+                self._month_spent = float(d.get("month_spent_usd", 0.0))
+                self._month_calls = int(d.get("month_calls", 0))
             if d.get("day") == self._day.isoformat():
-                self._spent = float(d.get("spent_usd", 0.0))
-                self._calls = int(d.get("calls", 0))
-        except Exception:  # noqa: BLE001 - a bad file must not stop the gateway
-            logger.exception("org spend state file unreadable: %s", self.state_file)
-
-    def _save(self) -> None:
-        if not self.state_file:
-            return
-        try:
-            tmp = self.state_file + ".tmp"
-            os.makedirs(os.path.dirname(self.state_file) or ".", exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"day": self._day.isoformat(), "spent_usd": self._spent,
-                           "calls": self._calls}, fh)
-            os.replace(tmp, self.state_file)
-        except Exception:  # noqa: BLE001
-            logger.exception("org spend state file not written: %s", self.state_file)
+                self._day_spent = float(d.get("day_spent_usd", 0.0))
+                self._day_calls = int(d.get("day_calls", 0))
 
     # ---- API ----
-    def blocked(self) -> bool:
-        """True when the pool for today is at or above the cap."""
+    def limit_hit(self) -> str | None:
+        """"monthly", "daily" or None. Monthly first: it lasts longer."""
         if not self.enabled:
-            return False
+            return None
         with self._lock:
-            now = self.clock()
-            self._roll(now)
-            return self._spent >= self.cap_usd(now)
+            self._roll(self.clock())
+            if self.monthly_usd > 0 and self._month_spent >= self.monthly_usd:
+                return "monthly"
+            if self.daily_usd > 0 and self._day_spent >= self.daily_usd:
+                return "daily"
+            return None
+
+    def blocked(self) -> bool:
+        return self.limit_hit() is not None
 
     def retry_after(self) -> int:
-        return seconds_to_next_utc_day(self.clock())
+        now = self.clock()
+        if self.limit_hit() == "monthly":
+            return seconds_to_next_utc_month(now)
+        return seconds_to_next_utc_day(now)
 
     def add(self, usd: float) -> None:
         """Add the cost of one finished call. Never raises."""
         try:
             usd = float(usd)
-            if usd <= 0:
+            if not usd > 0 or math.isinf(usd):
                 return
             with self._lock:
-                now = self.clock()
-                self._roll(now)
-                before = self._spent
-                self._spent += usd
-                self._calls += 1
-                cap = self.cap_usd(now)
-                if self.enabled and before < cap <= self._spent:
-                    logger.error("organization spend cap reached: %.4f USD of %.2f USD for %s; "
-                                 "/v1/chat/stream answers 429 until 00:00 UTC",
-                                 self._spent, cap, self._day.isoformat())
-                self._save()
+                self._roll(self.clock())
+                m_before, d_before = self._month_spent, self._day_spent
+                self._month_spent += usd
+                self._day_spent += usd
+                self._month_calls += 1
+                self._day_calls += 1
+                for cap, before, after, window in (
+                        (self.monthly_usd, m_before, self._month_spent, self._month),
+                        (self.daily_usd, d_before, self._day_spent, self._day.isoformat())):
+                    if cap > 0 and before < cap <= after:
+                        logger.error("spend pool %r reached its cap: %.4f USD of %.2f USD for %s; "
+                                     "calls in this pool answer 429 until the window ends",
+                                     self.name, after, cap, window)
+            if self._on_change:
+                self._on_change()
         except Exception:  # noqa: BLE001
-            logger.exception("org spend add failed")
+            logger.exception("spend pool add failed")
 
     def add_usage(self, model: str, usage: Mapping[str, int]) -> float:
         usd = call_cost_usd(model, usage.get("tokens_in", 0), usage.get("tokens_out", 0),
@@ -198,8 +249,105 @@ class OrgSpendPool:
 
     def health(self) -> dict:
         with self._lock:
-            now = self.clock()
-            self._roll(now)
-            return {"enabled": self.enabled, "day": self._day.isoformat(),
-                    "spent_usd": round(self._spent, 4), "cap_usd": round(self.cap_usd(now), 4),
-                    "calls": self._calls, "cost_source": PROVIDER_COST_SOURCE}
+            self._roll(self.clock())
+            return {"enabled": self.enabled,
+                    "month": self._month, "month_spent_usd": round(self._month_spent, 4),
+                    "monthly_cap_usd": round(self.monthly_usd, 4), "month_calls": self._month_calls,
+                    "day": self._day.isoformat(), "day_spent_usd": round(self._day_spent, 4),
+                    "daily_cap_usd": round(self.daily_usd, 4), "day_calls": self._day_calls}
+
+
+class SpendPools:
+    """All named pools of this gateway task. A pool that has no cap still counts."""
+
+    def __init__(self, caps: Mapping[str, tuple[float, float]] | None = None, state_file: str = "",
+                 clock: Callable[[], float] = time.time):
+        self.caps = dict(caps or {})
+        self.state_file = state_file
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._pools: dict[str, OrgSpendPool] = {}
+        self._saved: dict = {}
+        if state_file and os.path.exists(state_file):
+            try:
+                with open(state_file, encoding="utf-8") as fh:
+                    d = json.load(fh)
+                self._saved = d.get("pools", {}) if isinstance(d, dict) else {}
+            except Exception:  # noqa: BLE001 - a bad file must not stop the gateway
+                logger.exception("spend pool state file unreadable: %s", state_file)
+        for name in self.caps:
+            self.pool(name)
+
+    @classmethod
+    def from_settings(cls, settings, clock: Callable[[], float] = time.time) -> SpendPools:
+        caps = {FREE_POOL: (settings.org_spend_cap_monthly_usd, settings.org_spend_cap_daily_usd)}
+        caps.update(parse_pool_caps(settings.org_spend_pool_caps))
+        return cls(caps, settings.org_spend_state_file, clock=clock)
+
+    def pool(self, name: str) -> OrgSpendPool:
+        with self._lock:
+            p = self._pools.get(name)
+            if p is None:
+                monthly, daily = self.caps.get(name, (0.0, 0.0))
+                p = OrgSpendPool(name, monthly, daily, clock=self.clock, on_change=self._save)
+                if isinstance(self._saved.get(name), dict):
+                    p.load_state(self._saved[name])
+                self._pools[name] = p
+            return p
+
+    def _save(self) -> None:
+        if not self.state_file:
+            return
+        try:
+            with self._lock:
+                data = {"pools": {n: p.to_state() for n, p in self._pools.items()}}
+            tmp = self.state_file + ".tmp"
+            os.makedirs(os.path.dirname(self.state_file) or ".", exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, self.state_file)
+        except Exception:  # noqa: BLE001
+            logger.exception("spend pool state file not written: %s", self.state_file)
+
+    def health(self) -> dict:
+        with self._lock:
+            names = sorted(self._pools)
+        return {"cost_source": PROVIDER_COST_SOURCE, "scope": "this gateway task",
+                "pools": {n: self.pool(n).health() for n in names}}
+
+
+# The pools of this process. The capability runtime builds them (with its clock);
+# the service-token route uses the same object, or builds one if no runtime exists.
+_active: SpendPools | None = None
+
+
+def set_active(pools: SpendPools | None) -> None:
+    global _active
+    _active = pools
+
+
+def active(settings) -> SpendPools:
+    global _active
+    if _active is None:
+        _active = SpendPools.from_settings(settings)
+    return _active
+
+
+def usage_from_openai(usage: Mapping | None) -> dict[str, int]:
+    """OpenAI-style usage block (the service route) -> the four token counts.
+    prompt_tokens includes cache reads and cache writes; they are split out here."""
+    u = usage or {}
+
+    def num(*keys) -> int:
+        for k in keys:
+            v = u.get(k)
+            if isinstance(v, (int, float)) and v > 0:
+                return int(v)
+        return 0
+
+    prompt = num("prompt_tokens", "input_tokens")
+    read = num("cache_read_input_tokens") or int(
+        (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    write = num("cache_write_input_tokens", "cache_creation_input_tokens")
+    return {"tokens_in": max(0, prompt - read - write), "tokens_out": num("completion_tokens", "output_tokens"),
+            "cache_read_tokens": read, "cache_write_tokens": write}

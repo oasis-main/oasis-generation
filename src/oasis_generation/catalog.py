@@ -35,6 +35,11 @@ from pydantic import BaseModel, Field
 Backend = Literal["runner", "openai_compat", "bedrock", "bedrock_mantle"]
 
 
+# The output-token limit when a model has no inference profile (bedrock.py
+# _DEFAULT_MAX_TOKENS uses the same value).
+FLAT_DEFAULT_MAX_TOKENS = 4096
+
+
 class Profile(BaseModel):
     """Concrete inference params for one named profile (fast|balanced|deep).
 
@@ -120,6 +125,10 @@ def _native_thinking(fast: int = 4096, balanced: int = 8192, deep: int = 16000) 
 class CatalogEntry(BaseModel):
     public_id: str
     upstream_id: str
+    # The lab that made the model (not the host: that is `backend` / served_by).
+    # Terms of use differ by lab and by model, so usage and terms are grouped
+    # by (provider, public_id). Required: a new entry must name its lab.
+    provider: str
     tier: str
     enabled: bool
     backend: Backend = "runner"
@@ -161,6 +170,8 @@ class CatalogEntry(BaseModel):
                 "profiles": [],
                 "default_profile": None,
                 "supports_client_tools": self.client_tools,
+                "provider": self.provider,
+                "default_max_tokens": self.default_max_tokens(),
             }
         thinking_on = inf.thinking in ("adaptive", "always_on")
         # Effort choices, in profile order (fast->balanced->deep), deduped.
@@ -188,13 +199,30 @@ class CatalogEntry(BaseModel):
             "profiles": list(inf.profiles.keys()),
             "default_profile": inf.default_profile,
             "supports_client_tools": self.client_tools,
+            "provider": self.provider,
+            "default_max_tokens": self.default_max_tokens(),
         }
+
+    def default_max_tokens(self) -> int:
+        """The output-token limit the gateway sends when the caller sends none:
+        the default profile's max_tokens, else the largest profile max_tokens
+        (the catalog maximum output), else the Bedrock flat default (4096).
+        The model panel prices exactly this value (oasis-auth panel_token) and
+        the gateway sends it, so the output cost cannot pass the estimate."""
+        inf = self.inference
+        if inf and inf.profiles:
+            prof = inf.profiles.get(inf.default_profile)
+            if prof:
+                return prof.max_tokens
+            return max(p.max_tokens for p in inf.profiles.values())
+        return FLAT_DEFAULT_MAX_TOKENS
 
 
 CATALOG: list[CatalogEntry] = [
     # ---- Self-hosted tiers (runner backend) --------------------------------
     CatalogEntry(
         public_id="gemma-4-12b-it",
+        provider="google",
         upstream_id="huggingface.co/unsloth/gemma-4-12b-it-gguf:Q4_K_M",
         tier="S",
         enabled=False,
@@ -203,6 +231,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gemma-4-12b-coder",
+        provider="google",
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-coder-fable5-composer2.5-v1-gguf:Q4_K_M",
         tier="S",
         enabled=True,
@@ -216,6 +245,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gemma-4-12b-agentic",
+        provider="google",
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-agentic-fable5-composer2.5-v2-3.5x-tau2-gguf:Q4_K_M",
         tier="S",
         enabled=True,
@@ -227,6 +257,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gemma-4-31b-it",
+        provider="google",
         upstream_id="google/gemma-4-31B-it",
         tier="M",
         enabled=False,
@@ -234,6 +265,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="deepseek-v4-flash",
+        provider="deepseek",
         upstream_id="deepseek-ai/DeepSeek-V4-Flash",
         tier="L",
         enabled=False,
@@ -242,6 +274,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="glm-5.2",
+        provider="zhipu",
         upstream_id="zai-org/GLM-5.2",
         tier="XL",
         enabled=False,
@@ -250,6 +283,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="deepseek-v4-pro",
+        provider="deepseek",
         upstream_id="deepseek-ai/DeepSeek-V4-Pro",
         tier="XXL",
         enabled=False,
@@ -264,6 +298,7 @@ CATALOG: list[CatalogEntry] = [
     # policy (thinking/effort/temperature) lives in the `inference` blocks.
     CatalogEntry(
         public_id="claude-opus-4-8",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-opus-4-8",
         tier="bedrock",
         enabled=True,
@@ -275,6 +310,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-opus-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-opus-5",
         tier="bedrock",
         enabled=True,
@@ -291,6 +327,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-opus-5-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-opus-5-5",
         tier="bedrock",
         enabled=True,
@@ -307,6 +344,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gpt-6-astra",
+        provider="openai",
         upstream_id="us.openai.gpt-6-astra",
         tier="bedrock",
         enabled=True,
@@ -322,6 +360,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gpt-6.1-sol",
+        provider="openai",
         upstream_id="us.openai.gpt-6.1-sol",
         tier="bedrock",
         enabled=True,
@@ -334,6 +373,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-sonnet-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-sonnet-5",
         tier="bedrock",
         enabled=True,
@@ -346,6 +386,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-sonnet-5-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-sonnet-5-5",
         tier="bedrock",
         enabled=True,
@@ -360,6 +401,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-haiku-5-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-haiku-5-5",
         tier="bedrock",
         enabled=True,
@@ -417,6 +459,7 @@ CATALOG: list[CatalogEntry] = [
     # and they land in the same CUR the digest already breaks down by model.
     CatalogEntry(
         public_id="claude-sonnet-4-6",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-sonnet-4-6",
         tier="bedrock",
         enabled=True,
@@ -428,6 +471,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-opus-4-7",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-opus-4-7",
         tier="bedrock",
         enabled=True,
@@ -439,6 +483,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="claude-haiku-4-5",
+        provider="anthropic",
         upstream_id="us.anthropic.claude-haiku-4-5-20251001-v1:0",
         tier="bedrock",
         enabled=True,
@@ -457,6 +502,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="nova-2-lite",
+        provider="amazon",
         upstream_id="us.amazon.nova-2-lite-v1:0",
         tier="bedrock",
         enabled=True,
@@ -469,6 +515,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="nova-micro",
+        provider="amazon",
         upstream_id="us.amazon.nova-micro-v1:0",
         tier="bedrock",
         enabled=True,
@@ -480,6 +527,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="llama3-3-70b",
+        provider="meta",
         upstream_id="us.meta.llama3-3-70b-instruct-v1:0",
         tier="bedrock",
         enabled=True,
@@ -491,6 +539,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="glm-5",
+        provider="zhipu",
         upstream_id="zai.glm-5",
         tier="bedrock",
         enabled=True,
@@ -508,6 +557,7 @@ CATALOG: list[CatalogEntry] = [
     # resolve() skips it so it 404s rather than mis-routing to Converse.
     CatalogEntry(
         public_id="gpt-5.6-sol",
+        provider="openai",
         upstream_id="openai.gpt-5.6-sol",
         tier="bedrock",
         enabled=True,
@@ -534,6 +584,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gpt-5.6-luna",
+        provider="openai",
         upstream_id="openai.gpt-5.6-luna",
         tier="bedrock",
         enabled=True,
@@ -561,6 +612,7 @@ CATALOG: list[CatalogEntry] = [
     ),
     CatalogEntry(
         public_id="gpt-5.6-terra",
+        provider="openai",
         upstream_id="openai.gpt-5.6-terra",
         tier="bedrock",
         enabled=True,
@@ -587,6 +639,7 @@ CATALOG: list[CatalogEntry] = [
     # (or any OpenAI-compatible provider) instead of / alongside Bedrock.
     CatalogEntry(
         public_id="gpt-5",
+        provider="openai",
         upstream_id="gpt-5",
         tier="openai",
         enabled=False,

@@ -274,6 +274,7 @@ def _local_models() -> dict:
                 "object": "model",
                 "owned_by": "oasis-generation",
                 "tier": m.tier,
+                "provider": m.provider,
                 "capabilities": m.capabilities(),
             }
             for m in enabled_models()
@@ -557,7 +558,7 @@ async def _dispatch_target(tg: Target, body: dict, entry: CatalogEntry | None,
     caller can try the next target; returns a Response on success."""
     model = body.get("model", "")
     # Calls through byok/remote need no catalog entry; give logging a stand-in.
-    ent = entry or CatalogEntry(public_id=model, upstream_id=model, tier="routed", enabled=True)
+    ent = entry or CatalogEntry(public_id=model, upstream_id=model, provider="unknown", tier="routed", enabled=True)
     if tg.kind == "own":
         ep = table.endpoint(tg)
         key = os.environ.get(ep.api_key_env or "", "").strip() if ep.api_key_env else ""
@@ -772,6 +773,7 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
         if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
             raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
         entries.append(entry)
+    limits = panel.output_limits(claims, entries, ApiError)
     if not rt.meter.available():
         raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
                        headers={"Retry-After": "30"})
@@ -785,7 +787,7 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
     gen = panel.panel_session(
         rt=rt, settings=settings, entries=entries, req=preq, claims=claims, panel_id=panel_id,
         stream_session=browser_stream.stream_session, new_request_id=browser_stream.new_request_id,
-        served_by=lambda e: browser_stream._BACKEND_LABELS[e.backend][1])
+        served_by=lambda e: browser_stream._BACKEND_LABELS[e.backend][1], max_tokens=limits)
     return StreamingResponse(
         browser_stream.with_keepalive(gen), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Panel-Id": panel_id})

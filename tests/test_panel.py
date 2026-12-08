@@ -19,8 +19,13 @@ SONNET, OPUS, HAIKU = "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"
 MSGS = [{"role": "user", "content": "Compare two plans."}]
 
 
-def grant(models=(SONNET, OPUS), prompt_tokens=100):
-    return {"models": list(models), "prompt_tokens": prompt_tokens, "estimate_credits": "0.2"}
+def limits(models):
+    return {m: catalog.resolve(m).default_max_tokens() if catalog.resolve(m) else 4096 for m in models}
+
+
+def grant(models=(SONNET, OPUS), prompt_tokens=100, max_tokens=None):
+    return {"models": list(models), "prompt_tokens": prompt_tokens,
+            "max_tokens": limits(models) if max_tokens is None else max_tokens, "estimate_credits": "0.2"}
 
 
 def ptoken(**over):
@@ -35,16 +40,22 @@ def pbody(models=(SONNET, OPUS), **over):
 
 
 class ByModel:
-    """A Bedrock client that answers each model id with its own fake."""
+    """A Bedrock client that answers each model id with its own fake.
+    fail: models that always raise; fail_once: models that raise on the first call only."""
 
-    def __init__(self, fail=()):
+    def __init__(self, fail=(), fail_once=()):
         self.fail = set(fail)
+        self.fail_once = set(fail_once)
         self.calls = []
+        self.seen = []
 
     def converse_stream(self, **kw):
         self.calls.append(kw["modelId"])
+        self.seen.append(kw)
         public = kw["modelId"].removeprefix("us.anthropic.")
-        f = FakeBedrock(exc=RuntimeError("ValidationException: bad")) if public in self.fail else FakeBedrock(BEDROCK_EVENTS)
+        bad = public in self.fail or public in self.fail_once
+        self.fail_once.discard(public)
+        f = FakeBedrock(exc=RuntimeError("ThrottlingException: slow down")) if bad else FakeBedrock(BEDROCK_EVENTS)
         return f.converse_stream(**kw)
 
 
@@ -74,8 +85,9 @@ def test_two_models_one_stream_one_usage_event_each(cap, up):
     start = fr[0][1]
     pid = start["panel_id"]
     assert pid.startswith("pnl_") and r.headers["x-panel-id"] == pid
-    assert [(x["panel_index"], x["model"], x["provider"], x["served_by"]) for x in start["responses"]] == [
-        (0, SONNET, "anthropic", "bedrock"), (1, OPUS, "anthropic", "bedrock")]
+    assert [(x["panel_index"], x["model"], x["provider"], x["served_by"], x["max_tokens"])
+            for x in start["responses"]] == [
+        (0, SONNET, "anthropic", "bedrock", 16000), (1, OPUS, "anthropic", "bedrock", 16000)]
     assert fr[-1][1] == {"panel_id": pid, "ok": 2, "failed": 0}
     per = by_index(fr)
     for i in (0, 1):
@@ -93,16 +105,61 @@ def test_two_models_one_stream_one_usage_event_each(cap, up):
     assert rt.claim("user_1", "crid-1")  # released
 
 
-def test_one_model_fails_the_other_goes_on_and_both_are_billed(cap, monkeypatch):
+def test_one_model_fails_after_one_retry_the_other_goes_on_and_all_calls_are_billed(cap, monkeypatch):
     rt, pub = cap
-    monkeypatch.setattr(bedrock, "_client", lambda region: ByModel(fail={OPUS}))
+    up = ByModel(fail={OPUS})
+    monkeypatch.setattr(bedrock, "_client", lambda region: up)
     r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken()))
     fr = frames(r.text)
     per = by_index(fr)
     assert [e for e, _ in per[0]][-1] == "done"
+    # Attempt 1 (start + error) is held back; the client sees attempt 2 only.
     assert [e for e, _ in per[1]] == ["start", "error"]
+    assert all(d["attempt"] == 2 and d["retried_after"] == "rate_limited" for _, d in per[1])
     assert fr[-1][1]["ok"] == 1 and fr[-1][1]["failed"] == 1
-    assert sorted((e["model"], e["status"]) for e in pub.events) == [(OPUS, "error"), (SONNET, "ok")]
+    assert up.calls.count("us.anthropic." + OPUS) == 2
+    # One usage event for each upstream call; the failed calls bill zero tokens.
+    assert sorted((e["model"], e["status"], e.get("attempt", 1)) for e in pub.events) == [
+        (OPUS, "error", 1), (OPUS, "error", 2), (SONNET, "ok", 1)]
+    assert all(e["tokens_in"] == 0 and e["tokens_out"] == 0 for e in pub.events if e["model"] == OPUS)
+
+
+def test_a_failed_model_is_retried_once_and_can_succeed(cap, monkeypatch):
+    rt, pub = cap
+    up = ByModel(fail_once={OPUS})
+    monkeypatch.setattr(bedrock, "_client", lambda region: up)
+    fr = frames(client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken())).text)
+    per = by_index(fr)
+    assert [e for e, _ in per[1]][-1] == "done"
+    assert per[1][0][1]["attempt"] == 2 and per[1][0][1]["seq"] == 0
+    start = fr[0][1]
+    assert per[1][0][1]["request_id"] != start["responses"][1]["request_id"]  # a new id for the retry
+    assert fr[-1][1] == {"panel_id": start["panel_id"], "ok": 2, "failed": 0}
+
+
+def test_no_retry_after_content(cap, monkeypatch):
+    """A model that already sent text is not called again (the text would repeat)."""
+    rt, pub = cap
+    calls = []
+
+    class Cut:
+        def converse_stream(self, **kw):
+            calls.append(kw["modelId"])
+            f = FakeBedrock(BEDROCK_EVENTS[:2] + [{"internalServerException": {"message": "boom"}}])
+            return f.converse_stream(**kw)
+
+    monkeypatch.setattr(bedrock, "_client", lambda region: Cut())
+    fr = frames(client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken())).text)
+    assert len(calls) == 2  # one call for each model, no retry
+    assert all("attempt" not in d for _, d in fr if "panel_index" in d)
+
+
+def test_each_model_gets_exactly_the_priced_output_limit(cap, up):
+    tok = ptoken(panel=grant(max_tokens={SONNET: 1234, OPUS: 999}))
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(tok))
+    assert r.status_code == 200
+    sent = {kw["modelId"].removeprefix("us.anthropic."): kw["inferenceConfig"]["maxTokens"] for kw in up.seen}
+    assert sent == {SONNET: 1234, OPUS: 999}
 
 
 def test_max_tier_ten_models(cap, up):
@@ -127,6 +184,10 @@ def test_max_tier_ten_models(cap, up):
     ({"panel": grant(prompt_tokens=1)}, {"messages": [{"role": "user", "content": "x" * 20_000}]}, 403,
      "panel_grant_mismatch"),
     ({}, {"tools": [{"name": "t"}]}, 400, "bad_request"),
+    ({"panel": {**grant(), "max_tokens": None}}, {}, 403, "panel_grant_mismatch"),
+    ({"panel": grant(max_tokens={SONNET: 16000})}, {}, 403, "panel_grant_mismatch"),  # no limit for Opus
+    ({"panel": grant(max_tokens={SONNET: 16001, OPUS: 16000})}, {}, 403, "panel_grant_mismatch"),  # above catalog
+    ({"panel": grant(max_tokens={SONNET: 0, OPUS: 16000})}, {}, 403, "panel_grant_mismatch"),
     ({"tier": "free", "scopes": ["gen:models"]}, {}, 402, "payment_required"),
 ])
 def test_refused_before_any_call(cap, up, tok_over, body_over, status, code):
@@ -195,7 +256,8 @@ def test_stop_cancels_every_model_and_bills_each_as_stopped(cap, monkeypatch):
     async def scenario():
         gen = panel.panel_session(rt=rt, settings=settings, entries=entries, req=preq, claims=claims,
                                   panel_id="pnl_t", stream_session=bs.stream_session,
-                                  new_request_id=bs.new_request_id, served_by=lambda e: "bedrock")
+                                  new_request_id=bs.new_request_id, served_by=lambda e: "bedrock",
+                                  max_tokens=limits([SONNET, OPUS]))
         got = [await gen.__anext__() for _ in range(5)]  # panel_start + start/thinking of both
         await gen.aclose()  # Stop
         gate.set()
@@ -211,10 +273,21 @@ def test_stop_cancels_every_model_and_bills_each_as_stopped(cap, monkeypatch):
 
 # ---- helpers ------------------------------------------------------------------------
 
-@pytest.mark.parametrize("model,lab", [("claude-opus-5-5", "anthropic"), ("gpt-6.1-sol", "openai"),
-                                       ("glm-5", "zhipu"), ("llama3-3-70b", "meta"), ("nova-micro", "unknown")])
-def test_provider_of(model, lab):
-    assert panel.provider_of(model) == lab
+def test_every_catalog_model_names_its_lab_and_models_list_shows_it(cap):
+    labs = {"anthropic", "openai", "google", "deepseek", "zhipu", "amazon", "meta"}
+    assert {e.provider for e in catalog.CATALOG} <= labs
+    assert catalog.resolve("gpt-6-astra").provider == "openai"  # served by Bedrock, made by OpenAI
+    r = client.get("/v1/models", headers=auth(token()))
+    for m in r.json()["data"]:
+        assert m["provider"] in labs
+        assert m["capabilities"]["provider"] == m["provider"]
+        assert isinstance(m["capabilities"]["default_max_tokens"], int)
+
+
+def test_default_max_tokens_follows_the_catalog():
+    assert catalog.resolve(SONNET).default_max_tokens() == 16000  # balanced profile
+    no_profile = next(e for e in catalog.CATALOG if e.inference is None)
+    assert no_profile.default_max_tokens() == catalog.FLAT_DEFAULT_MAX_TOKENS == bedrock._DEFAULT_MAX_TOKENS
 
 
 @pytest.mark.parametrize("tier,limit", [("free", 0), ("personal", 4), ("pro", 4), ("payg", 4), ("max", 10)])

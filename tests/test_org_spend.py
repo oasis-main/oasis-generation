@@ -141,14 +141,16 @@ def test_seconds_to_next_utc_day_and_month():
 
 
 def test_settings_default_and_env(monkeypatch):
-    for k in ("ORG_SPEND_CAP_DAILY_USD", "ORG_SPEND_CAP_MONTHLY_USD", "ORG_SPEND_POOL_CAPS"):
+    for k in ("ORG_SPEND_CAP_DAILY_USD", "ORG_SPEND_CAP_MONTHLY_USD", "ORG_SPEND_POOL_CAPS",
+              "ORG_SPEND_CAP_PAID_MONTHLY_USD"):
         monkeypatch.delenv(k, raising=False)
     s = Settings()
-    # Free pool: USD 100 a month from the start, no daily cap, no other pool capped.
+    # Free pool: USD 100 a month from the start, no daily cap. Paid pool: USD 2,500 a month.
     assert (s.org_spend_cap_monthly_usd, s.org_spend_cap_daily_usd, s.org_spend_pool_caps) == (100.0, 0.0, "")
     pools = SpendPools.from_settings(s)
     assert pools.pool("free").monthly_usd == 100.0
-    assert not pools.pool("service").enabled and not pools.pool("paid").enabled
+    assert (pools.pool("paid").monthly_usd, pools.pool("paid").daily_usd) == (2500.0, 0.0)
+    assert not pools.pool("service").enabled
     monkeypatch.setenv("ORG_SPEND_CAP_DAILY_USD", "5")
     monkeypatch.setenv("ORG_SPEND_POOL_CAPS", "service:300,free:50")
     pools = SpendPools.from_settings(Settings())
@@ -262,3 +264,73 @@ def test_service_pool_cap_answers_429_without_upstream_call(svc, monkeypatch):
     assert r.json()["detail"]["pool"] == "service" and r.json()["detail"]["window"] == "monthly"
     assert 0 < int(r.headers["retry-after"]) <= 31 * 86400
     assert _FakeConverse.calls == 1                         # no upstream call for the refused one
+
+
+# ---- paid pool backstop (a second limit above the per-user caps) -------------------
+# Negative control: on the code before this change the paid pool has no cap, so the
+# 429 and the log-line tests fail.
+
+def test_paid_pool_default_cap_and_overrides(monkeypatch):
+    for k in ("ORG_SPEND_POOL_CAPS", "ORG_SPEND_CAP_PAID_MONTHLY_USD"):
+        monkeypatch.delenv(k, raising=False)
+    assert SpendPools.from_settings(Settings()).pool("paid").monthly_usd == 2500.0
+    monkeypatch.setenv("ORG_SPEND_CAP_PAID_MONTHLY_USD", "250")
+    assert SpendPools.from_settings(Settings()).pool("paid").monthly_usd == 250.0
+    # ORG_SPEND_POOL_CAPS wins: "paid:0" turns the paid cap off.
+    monkeypatch.setenv("ORG_SPEND_POOL_CAPS", "paid:0")
+    assert not SpendPools.from_settings(Settings()).pool("paid").enabled
+
+
+def _settings_pools(rt):
+    rt.org_spend = SpendPools.from_settings(get_settings(), clock=rt.clock)
+    org_spend.set_active(rt.org_spend)
+    return rt.org_spend
+
+
+def test_paid_call_under_the_default_cap_passes(cap, monkeypatch):
+    rt, _ = cap
+    pools = _settings_pools(rt)
+    pools.pool("paid").add(2499.0)
+    monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(BEDROCK_EVENTS))
+    r = client.post("/v1/chat/stream", json=body(), headers=auth())
+    assert r.status_code == 200 and [e for e, _ in frames(r.text)][-1] == "done"
+
+
+def test_paid_call_over_the_default_cap_gets_429_until_next_month(cap, monkeypatch, caplog):
+    rt, pub = cap
+    pools = _settings_pools(rt)
+    with caplog.at_level("ERROR", logger=org_spend.logger.name):
+        pools.pool("paid").add(2500.5)
+    # One distinct line for an alarm (CloudWatch metric filter).
+    lines = [r.getMessage() for r in caplog.records if "paid_pool_cap_reached" in r.getMessage()]
+    assert len(lines) == 1 and "'paid'" in lines[0] and "2500.00 USD" in lines[0]
+    n_events = len(pub.events)
+    fake = FakeBedrock(BEDROCK_EVENTS)
+    monkeypatch.setattr(bedrock, "_client", lambda region: fake)
+    r = client.post("/v1/chat/stream", json=body(), headers=auth())
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "org_spend_cap_reached"
+    assert int(r.headers["retry-after"]) == seconds_to_next_utc_month(rt.clock())
+    assert fake.seen is None and len(pub.events) == n_events
+    # The line is written once per window, not once per refused call.
+    pools.pool("paid").add(1.0)
+    assert len([r for r in caplog.records if "paid_pool_cap_reached" in r.getMessage()]) == 1
+
+
+def test_full_paid_pool_does_not_touch_free_or_service_pools(svc):
+    pools = org_spend.active(get_settings())
+    pools.pool("paid").add(2600.0)
+    assert pools.pool("paid").blocked()
+    assert not pools.pool("free").blocked() and pools.pool("free").monthly_usd == 100.0
+    # Service-token callers keep working.
+    assert _svc_call().status_code == 200
+    assert pools.pool("service").health()["month_calls"] == 1
+
+
+def test_free_pool_cap_line_has_its_own_code(caplog):
+    pool = OrgSpendPool("free", 1.0, 0.0, clock=Clock(ts(2026, 12, 9)))
+    with caplog.at_level("ERROR", logger=org_spend.logger.name):
+        pool.add(2.0)
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("free_pool_cap_reached" in m for m in msgs)
+    assert not any("paid_pool_cap_reached" in m for m in msgs)

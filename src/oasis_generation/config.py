@@ -124,8 +124,8 @@ class Settings(BaseSettings):
     org_spend_cap_monthly_usd: float = _env("ORG_SPEND_CAP_MONTHLY_USD", 100.0)
     org_spend_cap_daily_usd: float = _env("ORG_SPEND_CAP_DAILY_USD", 0.0)
     # "paid" pool (capability tokens with any other tier): a second limit above the
-    # per-user caps (Mike, 2026-12-09). USD 500 a month for the beta; 0 = off.
-    org_spend_cap_paid_monthly_usd: float = _env("ORG_SPEND_CAP_PAID_MONTHLY_USD", 500.0)
+    # per-user caps (Mike, 2026-12-09). USD 2,500 a month for the beta; 0 = off.
+    org_spend_cap_paid_monthly_usd: float = _env("ORG_SPEND_CAP_PAID_MONTHLY_USD", 2500.0)
     # Other pools: "name:monthly[:daily],..." (service, ...). Not named = no cap.
     # An entry here wins over the two settings above (for example "paid:0" = off).
     org_spend_pool_caps: str = _env("ORG_SPEND_POOL_CAPS", "")

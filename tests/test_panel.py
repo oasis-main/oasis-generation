@@ -275,6 +275,29 @@ def test_a_full_spend_pool_refuses_both_panel_routes_before_any_call(cap, up, co
     assert up.calls == [] and counter.runtime_calls == []
 
 
+def test_each_panel_call_counts_against_the_callers_pool(cap, up):
+    # oasis-generation#20: every upstream call of a panel adds its provider cost to the
+    # pool of the token (pool_for_claims), here "paid"; the free pool does not change.
+    from oasis_generation import org_spend
+    from oasis_generation.org_spend import SpendPools
+
+    rt, pub = cap
+    rt.org_spend = SpendPools({"paid": (100.0, 0.0), "free": (100.0, 0.0)}, clock=rt.clock)
+    org_spend.set_active(rt.org_spend)
+    tok = ptoken()
+    assert org_spend.pool_for_claims({"tier": "personal"}) == "paid"
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(tok))
+    assert r.status_code == 200
+    events = [e for e in pub.events if e.get("panel_id")]
+    assert len(events) == 2
+    want = sum(org_spend.call_cost_usd(e["model"], e.get("tokens_in", 0), e.get("tokens_out", 0),
+                                       e.get("cache_read_tokens", 0), e.get("cache_write_tokens", 0))
+               for e in events)
+    assert want > 0
+    assert rt.org_spend.pool("paid").health()["month_spent_usd"] == pytest.approx(round(want, 4))
+    assert rt.org_spend.pool("free").health()["month_spent_usd"] == 0.0
+
+
 def test_unknown_model_404(cap, up):
     tok = ptoken(panel=grant((SONNET, "no-such-model")))
     r = client.post("/v1/chat/panel", json=pbody((SONNET, "no-such-model")), headers=auth(tok))

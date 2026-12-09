@@ -116,6 +116,18 @@ class Settings(BaseSettings):
     # gateway logs an error. It keeps serving (tokens expire within 15 minutes).
     state_stale_s: int = _env("STATE_STALE_S", 300)
 
+    # ── Organization spend pools (OX_AI_PROD_BETA_PLAN phase 3 step 6; org_spend.py) ──
+    # Provider cost in USD, one counter per named pool and per gateway task.
+    # A pool at its cap answers 429 org_spend_cap_reached + Retry-After.
+    # "free" pool (capability tokens with tier free): USD 100 a month from the start
+    # (Mike, 2026-12-08, oasis-generation PR #20). Daily cap optional, 0 = off.
+    org_spend_cap_monthly_usd: float = _env("ORG_SPEND_CAP_MONTHLY_USD", 100.0)
+    org_spend_cap_daily_usd: float = _env("ORG_SPEND_CAP_DAILY_USD", 0.0)
+    # Other pools: "name:monthly[:daily],..." (paid, service, ...). Not named = no cap.
+    org_spend_pool_caps: str = _env("ORG_SPEND_POOL_CAPS", "")
+    # Optional: keep the totals over a task restart (a path on a volume).
+    org_spend_state_file: str = _env("ORG_SPEND_STATE_FILE", "")
+
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 
     @property

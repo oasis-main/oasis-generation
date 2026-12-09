@@ -64,8 +64,23 @@ Order of calls (input count, Mike 2026-12-09):
    - `bedrock_mantle_count_tokens`: the same Claude models when bedrock-runtime answers ValidationException
      "not supported" (AWS: some Claude models offered only through cross-Region inference).
      `POST https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages/count_tokens`. Exact. Text blocks only.
-   - `estimate`: every other model (no CountTokens). JSON characters of `messages` / 4, rounded up, x 1.25 +
-     1,000. A labeled upper bound in practice, not a count.
+   - `<method>_via_<sister>` (for example `bedrock_mantle_count_tokens_via_opus_5_5`): a Claude model that AWS
+     cannot count on either route, counted through its catalog `count_with` sister (same order: runtime, then
+     mantle). Sonnet 5.5 and Haiku 5.5 -> Opus 5.5: the Opus 5.5 count equals the billed Converse `inputTokens`
+     of all three (checked 2026-12-09). Re-check the tokenizer match for each new model with a sister.
+   - Models with no server count route (dev probe 2026-12-09: CountTokens "doesn't support counting tokens",
+     mantle `/openai/v1/responses/input_tokens` HTTP 405) are counted in the gateway (`local_tokens.py`). The
+     count is the text tokens of the messages plus a chat overhead chosen from the billed `inputTokens`:
+     - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-5.6-*. o200k_base + 6 per message + 2.
+     - `hf_tokenizer`: glm-5 (zai-org/GLM-5), gemma-4-12b-* (google/gemma-4-12b-it), llama3-3-70b
+       (unsloth/Llama-3.3-70B-Instruct). Tokens + 4 per message + 4.
+     - `tokenizer_approx`: nova-micro, nova-2-lite (no public tokenizer). ceil(o200k x 1.2) + 8 per message + 64.
+     A system message counts as a message. The tokenizer files are in the image (pinned revision + SHA-256);
+     the gateway never fetches one at request time.
+   - `estimate`: the last fall back: a model with no local tokenizer, a tokenizer file missing from the image,
+     or a message part that is not text. JSON characters of `messages` / 4, rounded up, x 1.25 + 1,000. A
+     labeled upper bound in practice, not a count. These models never had a server count, so a local fault
+     gives the estimate, not a 503.
    A count that fails (access denied, throttling, network, a block the route cannot take) answers 503
    `token_count_unavailable` with `Retry-After: 5`. There is no silent fall back to the estimate (fail closed).
    Errors also: 400 `bad_request`, 400 `panel_size`, 402 `panel_requires_paid_plan`, 404 `unknown_model`.

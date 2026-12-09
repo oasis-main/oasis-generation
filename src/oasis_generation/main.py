@@ -814,8 +814,9 @@ async def chat_panel_count(request: Request, settings: Settings = Depends(get_se
 
     The browser sends these counts to oasis-auth POST /capability/panel_token,
     which prices exactly them. `method` says how each count was made:
-    bedrock_count_tokens / bedrock_mantle_count_tokens (real counts) or estimate
-    (JSON characters / 4, x 1.25 + 1,000). Fail closed: 503 token_count_unavailable."""
+    bedrock_count_tokens / bedrock_mantle_count_tokens (real counts), the same
+    with "_via_<sister>" (the count of a sister model with the same tokenizer,
+    catalog `count_with`), or estimate (JSON characters / 4, x 1.25 + 1,000). Fail closed: 503 token_count_unavailable."""
     rt, claims = await _metered_caller(request, settings)
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     models, messages = panel.parse_count_body(raw, ApiError)

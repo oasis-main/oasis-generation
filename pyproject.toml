@@ -16,6 +16,11 @@ dependencies = [
   # usage events and the revocation / billing topics.
   "cryptography>=42",
   "paho-mqtt>=2.1",
+  # Model panel input counts for models with no server count route
+  # (local_tokens.py). The tokenizer files are baked into the image by
+  # scripts/fetch_tokenizers.py; nothing is fetched at request time.
+  "tiktoken>=0.8",
+  "tokenizers>=0.20",
 ]
 
 # The gateway stays CPU-slim; the GPU serving stack is an extra so the

@@ -1,0 +1,2 @@
+# Local tokenizer files (scripts/fetch_tokenizers.py): the image fetches its own pinned copies.
+src/oasis_generation/tokenizer_data

@@ -386,18 +386,20 @@ def test_grants_expire():
 COUNT_MSGS = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Compare two plans."}]
 
 
-def test_count_route_gives_a_real_count_for_claude_and_a_labeled_estimate_for_other_models(cap, counter):
+def test_count_route_gives_a_real_count_for_claude_and_a_labeled_estimate_for_other_models(cap, counter, monkeypatch):
     other = "gpt-6-astra"  # Bedrock Converse, provider openai: no CountTokens path
-    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, other], "messages": COUNT_MSGS}, headers=auth())
+    # A model with no local tokenizer gets the labeled estimate (local counts: test_local_tokens.py).
+    monkeypatch.setattr(catalog.resolve(other), "local_tokenizer", None)
+    r = client.post("/v1/chat/panel/count", json={"models": [OPUS, other], "messages": COUNT_MSGS}, headers=auth())
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
     body = r.json()
-    assert body["method"] == {SONNET: "bedrock_count_tokens", other: "estimate"}
-    assert body["input_tokens"][SONNET] == 42
+    assert body["method"] == {OPUS: "bedrock_count_tokens", other: "estimate"}
+    assert body["input_tokens"][OPUS] == 42
     assert body["input_tokens"][other] == token_count.estimate_tokens(COUNT_MSGS)
     # One CountTokens call: the foundation model id, the same Converse messages and system as the real call.
     [(region, model_id, conv)] = counter.runtime_calls
-    assert region == get_settings().bedrock_region and model_id == "anthropic." + SONNET
+    assert region == get_settings().bedrock_region and model_id == "anthropic." + OPUS
     assert conv == {"messages": [{"role": "user", "content": [{"text": "Compare two plans."}]}],
                     "system": [{"text": "Be brief."}]}
     assert counter.mantle_calls == []
@@ -407,7 +409,7 @@ def test_count_falls_back_to_the_mantle_count_route_only_when_the_model_is_unsup
     counter.runtime_exc = unsupported()
     r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": COUNT_MSGS}, headers=auth())
     assert r.status_code == 200, r.text
-    assert r.json()["method"] == {SONNET: "bedrock_mantle_count_tokens", OPUS: "bedrock_mantle_count_tokens"}
+    assert r.json()["method"] == {SONNET: "bedrock_mantle_count_tokens_via_opus_5_5", OPUS: "bedrock_mantle_count_tokens"}
     assert r.json()["input_tokens"] == {SONNET: 43, OPUS: 43}
     bodies = sorted((b["model"], b["messages"], b["system"]) for _, b in counter.mantle_calls)
     assert bodies[0] == ("anthropic." + OPUS, [{"role": "user", "content": [{"type": "text", "text": "Compare two plans."}]}],
@@ -464,6 +466,96 @@ def test_count_route_refusals(cap, counter, tok_over, body, status, code):
     r = client.post("/v1/chat/panel/count", json=body, headers=auth(token(**tok_over)))
     assert r.status_code == status and r.json()["error"]["code"] == code
     assert counter.runtime_calls == []
+
+
+# ---- count through a sister model (catalog count_with; probe 2026-12-09) -------------------
+
+class DevAws(FakeCounter):
+    """The dev us-east-1 answers seen on 2026-12-09 (oasis-generation#21 comment 7564887579):
+    bedrock-runtime CountTokens refuses every 5.5 model as unsupported; bedrock-mantle
+    counts Opus 5.5 and answers 404 for Sonnet 5.5 and Haiku 5.5."""
+
+    def runtime(self, region, model_id, conv):
+        self.runtime_calls.append((region, model_id, conv))
+        raise unsupported()
+
+    def mantle(self, region, body):
+        self.mantle_calls.append((region, body))
+        if self.mantle_exc:
+            raise self.mantle_exc
+        if body["model"] != "anthropic." + OPUS:
+            raise token_count.CountUnavailable("bedrock-mantle count_tokens answered HTTP 404")
+        return 23
+
+
+@pytest.fixture
+def dev_aws(monkeypatch):
+    fake = DevAws()
+    monkeypatch.setattr(token_count, "_runtime_count", lambda *a: fake.runtime(*a))
+    monkeypatch.setattr(token_count, "_mantle_count", lambda *a: fake.mantle(*a))
+    return fake
+
+
+def test_sonnet_and_haiku_5_5_are_counted_through_opus_5_5(cap, dev_aws):
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, HAIKU, OPUS], "messages": COUNT_MSGS},
+                    headers=auth())
+    assert r.status_code == 200, r.text
+    assert r.json()["input_tokens"] == {SONNET: 23, HAIKU: 23, OPUS: 23}
+    assert r.json()["method"] == {SONNET: "bedrock_mantle_count_tokens_via_opus_5_5",
+                                  HAIKU: "bedrock_mantle_count_tokens_via_opus_5_5",
+                                  OPUS: "bedrock_mantle_count_tokens"}
+    # Every AWS call names Opus 5.5 (runtime first, then mantle), never the sister-counted model.
+    assert sorted(m for _, m, _ in dev_aws.runtime_calls) == ["anthropic." + OPUS] * 3
+    assert [b["model"] for _, b in dev_aws.mantle_calls] == ["anthropic." + OPUS] * 3
+    assert all(b["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Compare two plans."}]}]
+               and b["system"] == "Be brief." for _, b in dev_aws.mantle_calls)
+
+
+def test_a_sister_count_on_the_runtime_route_has_the_runtime_label(cap, counter):
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, HAIKU], "messages": COUNT_MSGS}, headers=auth())
+    assert r.status_code == 200, r.text
+    assert r.json()["method"] == {SONNET: "bedrock_count_tokens_via_opus_5_5",
+                                  HAIKU: "bedrock_count_tokens_via_opus_5_5"}
+    assert [m for _, m, _ in counter.runtime_calls] == ["anthropic." + OPUS] * 2 and counter.mantle_calls == []
+
+
+@pytest.mark.parametrize("mantle_exc", [
+    RuntimeError("mantle down"),
+    token_count.CountUnavailable("bedrock-mantle count_tokens answered HTTP 403"),
+])
+def test_a_failed_opus_5_5_count_makes_both_sister_models_fail_closed(cap, up, dev_aws, mantle_exc):
+    rt, pub = cap
+    dev_aws.mantle_exc = mantle_exc
+    for models in ([SONNET, HAIKU], [SONNET, "gpt-6-astra"], [HAIKU, "gpt-6-astra"]):
+        r = client.post("/v1/chat/panel/count", json={"models": models, "messages": COUNT_MSGS}, headers=auth())
+        assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable", models
+    tok = ptoken(panel=grant(models=[SONNET, HAIKU]))
+    r = client.post("/v1/chat/panel", json=pbody(models=[SONNET, HAIKU]), headers=auth(tok))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable"
+    assert up.calls == [] and pub.events == []
+
+
+def test_without_count_with_a_model_with_no_count_route_still_fails_closed(cap, dev_aws, monkeypatch):
+    monkeypatch.setattr(catalog.resolve(SONNET), "count_with", None)
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": COUNT_MSGS}, headers=auth())
+    assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable"
+
+
+@pytest.mark.parametrize("sister", ["no-such-model", "gpt-6-astra", HAIKU, SONNET])
+def test_a_bad_sister_is_refused(monkeypatch, sister):
+    # missing; not Claude on Bedrock; itself counted through a sister; the model itself
+    monkeypatch.setattr(catalog.resolve(SONNET), "count_with", sister)
+    with pytest.raises(token_count.CountUnavailable):
+        token_count.count_one(catalog.resolve(SONNET), COUNT_MSGS, "us-east-1",
+                              runtime_count=lambda *a: 1, mantle_count=lambda *a: 1)
+
+
+def test_every_count_with_names_a_directly_countable_claude_model():
+    sisters = {e.public_id: e.count_with for e in catalog.CATALOG if e.count_with}
+    assert sisters == {SONNET: OPUS, HAIKU: OPUS}
+    for model, sister in sisters.items():
+        assert token_count.has_real_count(catalog.resolve(model))
+        assert token_count.count_route(catalog.resolve(model)).public_id == sister
 
 
 def test_foundation_id_and_estimate():

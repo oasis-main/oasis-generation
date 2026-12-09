@@ -1,0 +1,3 @@
+# Local tokenizers (scripts/fetch_tokenizers.py); baked into the image, never committed.
+*
+!.gitignore

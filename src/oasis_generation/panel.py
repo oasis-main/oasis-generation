@@ -12,10 +12,18 @@ its own request_id and its own seq from 0. Two panel frames frame the stream:
 The gateway has no price table and no month charges, so it does not price the
 panel. oasis-auth POST /capability/panel_token checks the spend cap against the
 whole panel and signs a 180 s capability token with a `panel` claim:
-{"models": [...], "prompt_tokens": n, "max_tokens": {model: n}, "estimate_credits": "x"}.
+{"models": [...], "input_tokens": {model: n}, "max_tokens": {model: n}, "estimate_credits": "x"}.
 This route runs only with such a token, only the models in the claim, only a
-prompt about the size the claim was priced for, and each panel token only one
-time. All these checks happen before the first upstream call.
+prompt whose input count for each model is not larger than the count auth
+priced, and each panel token only one time. All these checks happen before the
+first upstream call.
+
+Input count (Mike, 2026-12-09): the browser first calls POST /v1/chat/panel/count.
+The gateway counts the input tokens of each model (token_count.py: Bedrock
+CountTokens for Claude, else a labeled estimate) and auth prices exactly those
+counts. This route counts again and refuses a larger count (403
+panel_grant_mismatch). A count that fails refuses the panel (503
+token_count_unavailable): fail closed.
 
 Hard stop on output (Mike, 2026-12-08): auth prices max_tokens[model] output
 tokens for each model at that model's own output rate, and this route sends
@@ -50,20 +58,11 @@ MIN_MODELS = 2
 PANEL_LIMIT_DEFAULT = 4
 PANEL_LIMIT_BY_TIER = {"max": 10}
 PAID_TIERS = frozenset({"payg", "personal", "pro", "max"})
-# The prompt may be this much larger than the size auth priced (4 chars per
-# token on both sides; the browser counts the same JSON).
-PROMPT_SLACK_RATIO = 1.25
-PROMPT_SLACK_TOKENS = 1000
 
 def panel_limit(tier: str) -> int:
     if tier not in PAID_TIERS:
         return 0
     return PANEL_LIMIT_BY_TIER.get(tier, PANEL_LIMIT_DEFAULT)
-
-
-def estimate_prompt_tokens(messages: list) -> int:
-    """The same count the browser sends to auth: JSON characters / 4, rounded up."""
-    return (len(json.dumps(messages, separators=(",", ":"), ensure_ascii=False)) + 3) // 4
 
 
 class PanelGrants:
@@ -85,6 +84,32 @@ class PanelGrants:
                 return False
             self._used[jti] = max(float(exp), now) + 120
             return True
+
+
+def parse_count_body(body, ApiError) -> tuple[list[str], list[dict]]:
+    """POST /v1/chat/panel/count: {"models": [..], "messages": [..]}."""
+    from .browser_stream import _ROLES
+
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_request", "body must be a JSON object")
+    models, messages = body.get("models"), body.get("messages")
+    if not isinstance(models, list) or not all(isinstance(m, str) and m for m in models):
+        raise ApiError(400, "bad_request", "models must be a list of model ids")
+    if not isinstance(messages, list) or not messages:
+        raise ApiError(400, "bad_request", "messages must be a non-empty list")
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") not in _ROLES:
+            raise ApiError(400, "bad_request", f"each message needs a role in {list(_ROLES)}")
+    return list(models), messages
+
+
+def check_size(claims: dict, models: list[str], ApiError) -> None:
+    limit = panel_limit(claims.get("tier", ""))
+    if limit == 0:
+        raise ApiError(402, "panel_requires_paid_plan", "the model panel is on paid plans only")
+    if len(set(models)) != len(models) or not MIN_MODELS <= len(models) <= limit:
+        raise ApiError(400, "panel_size", f"a panel has {MIN_MODELS} to {limit} different models on this plan",
+                       extra={"min_models": MIN_MODELS, "max_models": limit})
 
 
 @dataclass
@@ -116,12 +141,7 @@ def parse_body(body, ApiError) -> PanelRequest:
 
 def check_grant(claims: dict, req: PanelRequest, ApiError) -> None:
     """The size rule and the auth grant. Raises ApiError; marks nothing used."""
-    limit = panel_limit(claims.get("tier", ""))
-    if limit == 0:
-        raise ApiError(402, "panel_requires_paid_plan", "the model panel is on paid plans only")
-    if len(set(req.models)) != len(req.models) or not MIN_MODELS <= len(req.models) <= limit:
-        raise ApiError(400, "panel_size", f"a panel has {MIN_MODELS} to {limit} different models on this plan",
-                       extra={"min_models": MIN_MODELS, "max_models": limit})
+    check_size(claims, req.models, ApiError)
     grant = claims.get("panel")
     if not isinstance(grant, dict):
         raise ApiError(403, "panel_grant_required",
@@ -129,11 +149,19 @@ def check_grant(claims: dict, req: PanelRequest, ApiError) -> None:
     granted = grant.get("models")
     if not isinstance(granted, list) or sorted(granted) != sorted(req.models):
         raise ApiError(403, "panel_grant_mismatch", "the models are not the models of the panel token")
-    priced = grant.get("prompt_tokens")
-    if type(priced) is not int:
-        raise ApiError(403, "panel_grant_mismatch", "the panel token has no prompt size")
-    if estimate_prompt_tokens(req.messages) > priced * PROMPT_SLACK_RATIO + PROMPT_SLACK_TOKENS:
-        raise ApiError(403, "panel_grant_mismatch", "the prompt is larger than the panel token was priced for")
+    priced = grant.get("input_tokens")
+    if (not isinstance(priced, dict) or sorted(priced) != sorted(req.models)
+            or not all(type(v) is int and v >= 0 for v in priced.values())):
+        raise ApiError(403, "panel_grant_mismatch", "the panel token has no input count for each model")
+
+
+def check_counts(claims: dict, counts: dict, ApiError) -> None:
+    """Each model's input count now must not be larger than the count auth priced."""
+    priced = claims["panel"]["input_tokens"]
+    for model, c in counts.items():
+        if c.input_tokens > priced[model]:
+            raise ApiError(403, "panel_grant_mismatch",
+                           f"the prompt is larger than the panel token was priced for ({model})")
 
 
 def output_limits(claims: dict, entries: list[CatalogEntry], ApiError) -> dict[str, int]:

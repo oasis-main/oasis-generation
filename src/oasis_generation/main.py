@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pydantic import BaseModel
 
-from . import bedrock, browser_stream, mantle, panel, wiring
+from . import bedrock, browser_stream, mantle, panel, token_count, wiring
 from .browser_stream import ApiError
 from .capability import check_inference_allowed, check_jwks_url
 from .byok import ByokError
@@ -756,6 +756,47 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": request_id})
 
 
+def _panel_entries(models: list[str]):
+    entries = []
+    for m in models:
+        entry = resolve(m)
+        if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
+            raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
+        entries.append(entry)
+    return entries
+
+
+async def _panel_counts(rt, entries, messages, settings, use_cache=True):
+    try:
+        return await token_count.count_panel(entries, messages, settings.bedrock_region, rt.panel_counts,
+                                             use_cache=use_cache)
+    except token_count.CountUnavailable as exc:
+        logger.warning("panel token count failed: %s", exc)
+        raise ApiError(503, "token_count_unavailable",
+                       "the input tokens of this panel could not be counted; retry shortly",
+                       headers={"Retry-After": "5"})
+
+
+@app.post("/v1/chat/panel/count")
+async def chat_panel_count(request: Request, settings: Settings = Depends(get_settings)):
+    """Model panel, step 1 (token_count.py): the input tokens of each model.
+
+    The browser sends these counts to oasis-auth POST /capability/panel_token,
+    which prices exactly them. `method` says how each count was made:
+    bedrock_count_tokens / bedrock_mantle_count_tokens (real counts) or estimate
+    (JSON characters / 4, x 1.25 + 1,000). Fail closed: 503 token_count_unavailable."""
+    rt, claims = await _metered_caller(request, settings)
+    raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
+    models, messages = panel.parse_count_body(raw, ApiError)
+    panel.check_size(claims, models, ApiError)
+    entries = _panel_entries(models)
+    counts = await _panel_counts(rt, entries, messages, settings, use_cache=False)
+    return JSONResponse({
+        "input_tokens": {m: counts[m].input_tokens for m in models},
+        "method": {m: counts[m].method for m in models},
+    }, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/v1/chat/panel")
 async def chat_panel(request: Request, settings: Settings = Depends(get_settings)):
     """Model panel (panel.py): one prompt, 2..N models in parallel, one SSE stream.
@@ -767,13 +808,9 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     preq = panel.parse_body(raw, ApiError)
     panel.check_grant(claims, preq, ApiError)
-    entries = []
-    for m in preq.models:
-        entry = resolve(m)
-        if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
-            raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
-        entries.append(entry)
+    entries = _panel_entries(preq.models)
     limits = panel.output_limits(claims, entries, ApiError)
+    panel.check_counts(claims, await _panel_counts(rt, entries, preq.messages, settings), ApiError)
     if not rt.meter.available():
         raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
                        headers={"Retry-After": "30"})

@@ -17,7 +17,7 @@ the code "<pool>_pool_cap_reached" (for example "paid_pool_cap_reached"), for an
 Caps (Settings, USD; 0 = no cap):
   ORG_SPEND_CAP_MONTHLY_USD  monthly cap of the "free" pool. Default 100.
   ORG_SPEND_CAP_DAILY_USD    optional daily cap of the "free" pool. Default 0 (off).
-  ORG_SPEND_CAP_PAID_MONTHLY_USD  monthly cap of the "paid" pool. Default 500.
+  ORG_SPEND_CAP_PAID_MONTHLY_USD  monthly cap of the "paid" pool. Default 2500.
   ORG_SPEND_POOL_CAPS        caps of other pools: "name:monthly[:daily],...", for
                              example "service:0,paid:500:50". A pool that is not named
                              has no cap. An entry for "free" or "paid" replaces the values above.

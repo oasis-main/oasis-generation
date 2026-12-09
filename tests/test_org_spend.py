@@ -145,11 +145,11 @@ def test_settings_default_and_env(monkeypatch):
               "ORG_SPEND_CAP_PAID_MONTHLY_USD"):
         monkeypatch.delenv(k, raising=False)
     s = Settings()
-    # Free pool: USD 100 a month from the start, no daily cap. Paid pool: USD 500 a month.
+    # Free pool: USD 100 a month from the start, no daily cap. Paid pool: USD 2,500 a month.
     assert (s.org_spend_cap_monthly_usd, s.org_spend_cap_daily_usd, s.org_spend_pool_caps) == (100.0, 0.0, "")
     pools = SpendPools.from_settings(s)
     assert pools.pool("free").monthly_usd == 100.0
-    assert (pools.pool("paid").monthly_usd, pools.pool("paid").daily_usd) == (500.0, 0.0)
+    assert (pools.pool("paid").monthly_usd, pools.pool("paid").daily_usd) == (2500.0, 0.0)
     assert not pools.pool("service").enabled
     monkeypatch.setenv("ORG_SPEND_CAP_DAILY_USD", "5")
     monkeypatch.setenv("ORG_SPEND_POOL_CAPS", "service:300,free:50")
@@ -273,7 +273,7 @@ def test_service_pool_cap_answers_429_without_upstream_call(svc, monkeypatch):
 def test_paid_pool_default_cap_and_overrides(monkeypatch):
     for k in ("ORG_SPEND_POOL_CAPS", "ORG_SPEND_CAP_PAID_MONTHLY_USD"):
         monkeypatch.delenv(k, raising=False)
-    assert SpendPools.from_settings(Settings()).pool("paid").monthly_usd == 500.0
+    assert SpendPools.from_settings(Settings()).pool("paid").monthly_usd == 2500.0
     monkeypatch.setenv("ORG_SPEND_CAP_PAID_MONTHLY_USD", "250")
     assert SpendPools.from_settings(Settings()).pool("paid").monthly_usd == 250.0
     # ORG_SPEND_POOL_CAPS wins: "paid:0" turns the paid cap off.
@@ -290,7 +290,7 @@ def _settings_pools(rt):
 def test_paid_call_under_the_default_cap_passes(cap, monkeypatch):
     rt, _ = cap
     pools = _settings_pools(rt)
-    pools.pool("paid").add(499.0)
+    pools.pool("paid").add(2499.0)
     monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(BEDROCK_EVENTS))
     r = client.post("/v1/chat/stream", json=body(), headers=auth())
     assert r.status_code == 200 and [e for e, _ in frames(r.text)][-1] == "done"
@@ -300,10 +300,10 @@ def test_paid_call_over_the_default_cap_gets_429_until_next_month(cap, monkeypat
     rt, pub = cap
     pools = _settings_pools(rt)
     with caplog.at_level("ERROR", logger=org_spend.logger.name):
-        pools.pool("paid").add(500.5)
+        pools.pool("paid").add(2500.5)
     # One distinct line for an alarm (CloudWatch metric filter).
     lines = [r.getMessage() for r in caplog.records if "paid_pool_cap_reached" in r.getMessage()]
-    assert len(lines) == 1 and "'paid'" in lines[0] and "500.00 USD" in lines[0]
+    assert len(lines) == 1 and "'paid'" in lines[0] and "2500.00 USD" in lines[0]
     n_events = len(pub.events)
     fake = FakeBedrock(BEDROCK_EVENTS)
     monkeypatch.setattr(bedrock, "_client", lambda region: fake)
@@ -319,7 +319,7 @@ def test_paid_call_over_the_default_cap_gets_429_until_next_month(cap, monkeypat
 
 def test_full_paid_pool_does_not_touch_free_or_service_pools(svc):
     pools = org_spend.active(get_settings())
-    pools.pool("paid").add(600.0)
+    pools.pool("paid").add(2600.0)
     assert pools.pool("paid").blocked()
     assert not pools.pool("free").blocked() and pools.pool("free").monthly_usd == 100.0
     # Service-token callers keep working.

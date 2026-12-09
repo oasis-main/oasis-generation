@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pydantic import BaseModel
 
-from . import bedrock, browser_stream, mantle, wiring
+from . import bedrock, browser_stream, mantle, org_spend, wiring
 from .browser_stream import ApiError
 from .capability import check_inference_allowed, check_jwks_url
 from .byok import ByokError
@@ -172,6 +172,12 @@ def _record_usage(
     origin_client: str | None = None,
     stop_reason: str | None = None, finish_reason: str | None = None,
 ) -> None:
+    # Service spend pool: every service-token call recorded here is counted.
+    try:
+        org_spend.active(get_settings()).pool(org_spend.SERVICE_POOL).add_usage(
+            entry.public_id, org_spend.usage_from_openai(usage))
+    except Exception:  # noqa: BLE001 - never fail a call for the pool
+        pass
     _record_usage_raw(
         client, entry.public_id, entry.backend, usage, streamed, status, origin_client,
         stop_reason, finish_reason,
@@ -629,8 +635,30 @@ async def _routed_chat(request: Request, body: dict, settings: Settings, table_h
     raise HTTPException(status_code=502, detail=f"all targets failed for {model!r}: {detail}")
 
 
+def _check_spend_pool(pool: org_spend.OrgSpendPool, *, api_error: bool) -> None:
+    """429 org_spend_cap_reached + Retry-After when the pool is at its cap."""
+    window = pool.limit_hit()
+    if window is None:
+        return
+    until = "00:00 UTC" if window == "daily" else "the first day of next month, 00:00 UTC"
+    msg = f"the {window} spend limit of this service pool is reached; retry after {until}"
+    headers = {"Retry-After": str(pool.retry_after())}
+    if api_error:
+        raise ApiError(429, "org_spend_cap_reached", msg, headers=headers)
+    raise HTTPException(status_code=429, detail={"code": "org_spend_cap_reached", "message": msg,
+                                                 "pool": pool.name, "window": window},
+                        headers=headers)
+
+
+def _service_pool(settings: Settings) -> org_spend.OrgSpendPool:
+    return org_spend.active(settings).pool(org_spend.SERVICE_POOL)
+
+
 @app.post("/v1/chat/completions", dependencies=[Depends(check_auth)])
 async def chat_completions(request: Request, settings: Settings = Depends(get_settings)):
+    # Service pool (fleet bots, internal callers): no cap unless ORG_SPEND_POOL_CAPS
+    # names "service". The cost is always counted (in _record_usage).
+    _check_spend_pool(_service_pool(settings), api_error=False)
     if settings.auth_mode == "capability":
         # Unreachable today (check_auth refuses every caller in this mode); kept
         # so the body cap holds if this route ever accepts capability tokens.
@@ -728,6 +756,9 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
         raise ApiError(429, "spend_cap_reached", "the monthly spend cap is reached",
                        headers={"Retry-After": str(browser_stream.seconds_to_next_month(rt.clock()))})
     browser_stream.require_scope(claims, "gen:chat")
+    # Spend pool cap (OX_AI_PROD_BETA_PLAN phase 3 step 6): a guard for the pool of
+    # this call (free / paid) that does not depend on auth or the broker.
+    _check_spend_pool(rt.org_spend.pool(org_spend.pool_for_claims(claims)), api_error=True)
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     req = browser_stream.parse_body(raw)
     entry = resolve(req.model)

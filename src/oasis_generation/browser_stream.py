@@ -42,6 +42,7 @@ from .capability import (AUD_GEN, AuthState, JwksCache, http_fetch_jwks, peek_ki
 from .catalog import CatalogEntry
 from .config import Settings
 from .metering import MqttBridge, UsageMeter, build_usage_event, unique_client_id
+from . import org_spend as org_spend_mod
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,9 @@ class CapabilityRuntime:
         self.meter = UsageMeter(publisher, settings.usage_spool_dir, settings.usage_spool_max,
                                 clock=clock)
         self.bridge: MqttBridge | None = None
+        # Named spend pools (org_spend.py). The service-token route uses the same object.
+        self.org_spend = org_spend_mod.SpendPools.from_settings(settings, clock=clock)
+        org_spend_mod.set_active(self.org_spend)
         # Backstop A: once the gateway runs for real (start_bridge), metered
         # routes wait for auth's first state snapshot. A bare runtime (tests,
         # tools) does not require one.
@@ -148,6 +152,7 @@ class CapabilityRuntime:
             "blocked_count": self.state.blocked_count(),
             "spool_count": self.meter.spool_count(),
             "metering_available": self.meter.available(),
+            "org_spend": self.org_spend.health(),
         }
 
     def start_bridge(self, settings: Settings) -> None:
@@ -655,6 +660,12 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
                  "tokens_out": _estimate_tokens(tr.chars_out),
                  "cache_read_tokens": 0, "cache_write_tokens": 0}
             extra["usage_estimated"] = True
+        # Spend pool (phase 3 step 6): count the provider cost before the event
+        # build, so a failure below still counts the spend.
+        pool = org_spend_mod.pool_for_claims(claims)
+        cost = rt.org_spend.pool(pool).add_usage(entry.public_id, u)
+        usage_log_line(claims["sub"], request_id, entry.public_id, status, u, cost,
+                       estimated=bool(extra.get("usage_estimated")), now=rt.clock(), pool=pool)
         if tr.upstream_request_id:
             extra["upstream_request_id"] = tr.upstream_request_id
         rt.meter.emit(build_usage_event(
@@ -666,6 +677,30 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
             status=status, streamed=True, **extra))
     except Exception:  # noqa: BLE001
         logger.exception("usage event build failed request_id=%s", request_id)
+
+
+USAGE_LOG_PREFIX = "OASIS_USAGE "
+
+
+def usage_log_line(sub: str, request_id: str, model: str, status: str, u: dict, cost_usd: float,
+                   *, estimated: bool, now: float, pool: str = "") -> None:
+    """One stdout line for each metered call (OX_AI_PROD_BETA_PLAN phase 6 item 1).
+
+    The ECS log driver copies stdout to CloudWatch Logs. oasis-auth's daily billing
+    check counts these lines for each user and compares them with the stored usage
+    rows. This count does not depend on the MQTT broker (off in prod, plan A). The
+    line has ids and token counts only: no prompt, no answer, no token claims."""
+    try:
+        rec = {"ts": _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat(), "sub": sub,
+               "request_id": request_id, "model": model, "status": status,
+               "tokens_in": u["tokens_in"], "tokens_out": u["tokens_out"],
+               "cache_read_tokens": u["cache_read_tokens"], "cache_write_tokens": u["cache_write_tokens"],
+               "provider_cost_usd": round(cost_usd, 6), "usage_estimated": estimated}
+        if pool:
+            rec["pool"] = pool
+        print(USAGE_LOG_PREFIX + json.dumps(rec, separators=(",", ":")), flush=True)
+    except Exception:  # noqa: BLE001 - never fail a call for a log line
+        logger.exception("usage log line failed request_id=%s", request_id)
 
 
 KEEPALIVE_S = 15.0

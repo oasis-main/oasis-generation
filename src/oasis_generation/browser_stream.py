@@ -100,6 +100,9 @@ class CapabilityRuntime:
         # Model panel: panel-token jti values already used (panel.PanelGrants).
         from .panel import PanelGrants
         self.panel_grants = PanelGrants(clock=clock)
+        # Model panel: recent input-token counts (token_count.CountCache).
+        from .token_count import CountCache
+        self.panel_counts = CountCache(clock=clock)
 
     def claim(self, sub: str, crid: str) -> bool:
         """Record (sub, client_request_id) as running; False if it already runs.

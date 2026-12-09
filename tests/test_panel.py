@@ -9,7 +9,9 @@ import threading
 
 import pytest
 
-from oasis_generation import bedrock, catalog, panel
+from botocore.exceptions import ClientError
+
+from oasis_generation import bedrock, catalog, panel, token_count
 from oasis_generation import browser_stream as bs
 from oasis_generation.config import get_settings
 
@@ -23,8 +25,9 @@ def limits(models):
     return {m: catalog.resolve(m).default_max_tokens() if catalog.resolve(m) else 4096 for m in models}
 
 
-def grant(models=(SONNET, OPUS), prompt_tokens=100, max_tokens=None):
-    return {"models": list(models), "prompt_tokens": prompt_tokens,
+def grant(models=(SONNET, OPUS), input_tokens=10_000, max_tokens=None):
+    it = {m: input_tokens for m in models} if isinstance(input_tokens, int) else input_tokens
+    return {"models": list(models), "input_tokens": it,
             "max_tokens": limits(models) if max_tokens is None else max_tokens, "estimate_credits": "0.2"}
 
 
@@ -57,6 +60,40 @@ class ByModel:
         self.fail_once.discard(public)
         f = FakeBedrock(exc=RuntimeError("ThrottlingException: slow down")) if bad else FakeBedrock(BEDROCK_EVENTS)
         return f.converse_stream(**kw)
+
+
+class FakeCounter:
+    """Stub of the two AWS count calls. runtime: bedrock-runtime CountTokens
+    (raises `runtime_exc` when set); mantle: the bedrock-mantle count route."""
+
+    def __init__(self, runtime_exc=None, mantle_exc=None, n=42):
+        self.runtime_exc, self.mantle_exc, self.n = runtime_exc, mantle_exc, n
+        self.runtime_calls, self.mantle_calls = [], []
+
+    def runtime(self, region, model_id, conv):
+        self.runtime_calls.append((region, model_id, conv))
+        if self.runtime_exc:
+            raise self.runtime_exc
+        return self.n
+
+    def mantle(self, region, body):
+        self.mantle_calls.append((region, body))
+        if self.mantle_exc:
+            raise self.mantle_exc
+        return self.n + 1
+
+
+@pytest.fixture(autouse=True)
+def counter(monkeypatch):
+    fake = FakeCounter()
+    monkeypatch.setattr(token_count, "_runtime_count", lambda *a: fake.runtime(*a))
+    monkeypatch.setattr(token_count, "_mantle_count", lambda *a: fake.mantle(*a))
+    return fake
+
+
+def unsupported():
+    return ClientError({"Error": {"Code": "ValidationException",
+                                  "Message": "The provided model doesn't support counting tokens."}}, "CountTokens")
 
 
 @pytest.fixture
@@ -181,8 +218,9 @@ def test_max_tier_ten_models(cap, up):
     ({"panel": grant((SONNET, OPUS, HAIKU, "claude-opus-5", "claude-sonnet-5"))}, {"models": list((SONNET, OPUS, HAIKU, "claude-opus-5", "claude-sonnet-5"))}, 400, "panel_size"),  # 5 > personal limit 4
     ({}, {"models": [SONNET]}, 400, "panel_size"),
     ({}, {"models": [SONNET, SONNET]}, 400, "panel_size"),
-    ({"panel": grant(prompt_tokens=1)}, {"messages": [{"role": "user", "content": "x" * 20_000}]}, 403,
-     "panel_grant_mismatch"),
+    ({"panel": grant(input_tokens=41)}, {}, 403, "panel_grant_mismatch"),  # counted 42 > priced 41
+    ({"panel": {**grant(), "input_tokens": None}}, {}, 403, "panel_grant_mismatch"),
+    ({"panel": grant(input_tokens={SONNET: 100})}, {}, 403, "panel_grant_mismatch"),  # no count for Opus
     ({}, {"tools": [{"name": "t"}]}, 400, "bad_request"),
     ({"panel": {**grant(), "max_tokens": None}}, {}, 403, "panel_grant_mismatch"),
     ({"panel": grant(max_tokens={SONNET: 16000})}, {}, 403, "panel_grant_mismatch"),  # no limit for Opus
@@ -301,3 +339,117 @@ def test_grants_expire():
     assert g.use("a", 1100) and not g.use("a", 1100)
     now[0] = 1100 + 121
     assert g.use("a", 1400)
+
+
+# ---- input-token counts (token_count.py; Mike 2026-12-09) ----------------------------------
+
+COUNT_MSGS = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Compare two plans."}]
+
+
+def test_count_route_gives_a_real_count_for_claude_and_a_labeled_estimate_for_other_models(cap, counter):
+    other = "gpt-6-astra"  # Bedrock Converse, provider openai: no CountTokens path
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, other], "messages": COUNT_MSGS}, headers=auth())
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert body["method"] == {SONNET: "bedrock_count_tokens", other: "estimate"}
+    assert body["input_tokens"][SONNET] == 42
+    assert body["input_tokens"][other] == token_count.estimate_tokens(COUNT_MSGS)
+    # One CountTokens call: the foundation model id, the same Converse messages and system as the real call.
+    [(region, model_id, conv)] = counter.runtime_calls
+    assert region == get_settings().bedrock_region and model_id == "anthropic." + SONNET
+    assert conv == {"messages": [{"role": "user", "content": [{"text": "Compare two plans."}]}],
+                    "system": [{"text": "Be brief."}]}
+    assert counter.mantle_calls == []
+
+
+def test_count_falls_back_to_the_mantle_count_route_only_when_the_model_is_unsupported(cap, counter):
+    counter.runtime_exc = unsupported()
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": COUNT_MSGS}, headers=auth())
+    assert r.status_code == 200, r.text
+    assert r.json()["method"] == {SONNET: "bedrock_mantle_count_tokens", OPUS: "bedrock_mantle_count_tokens"}
+    assert r.json()["input_tokens"] == {SONNET: 43, OPUS: 43}
+    bodies = sorted((b["model"], b["messages"], b["system"]) for _, b in counter.mantle_calls)
+    assert bodies[0] == ("anthropic." + OPUS, [{"role": "user", "content": [{"type": "text", "text": "Compare two plans."}]}],
+                         "Be brief.")
+
+
+@pytest.mark.parametrize("runtime_exc,mantle_exc", [
+    (ClientError({"Error": {"Code": "AccessDeniedException", "Message": "not authorized: bedrock:CountTokens"}},
+                 "CountTokens"), None),
+    (ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "CountTokens"), None),
+    (RuntimeError("network down"), None),
+    (unsupported(), RuntimeError("mantle down")),
+])
+def test_a_failed_count_refuses_the_panel_fail_closed(cap, up, counter, runtime_exc, mantle_exc):
+    rt, pub = cap
+    counter.runtime_exc, counter.mantle_exc = runtime_exc, mantle_exc
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": MSGS}, headers=auth())
+    assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable"
+    assert r.headers["retry-after"] == "5"
+    tok = ptoken()
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(tok))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable"
+    assert up.calls == [] and pub.events == []
+    # The refusal did not use the panel token: it runs once the count works again.
+    counter.runtime_exc = counter.mantle_exc = None
+    assert client.post("/v1/chat/panel", json=pbody(), headers=auth(tok)).status_code == 200
+
+
+def test_the_panel_route_counts_again_and_uses_the_recent_count(cap, up, counter):
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": MSGS}, headers=auth())
+    assert r.status_code == 200 and len(counter.runtime_calls) == 2
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken(panel=grant(input_tokens=r.json()["input_tokens"]))))
+    assert r.status_code == 200, r.text
+    assert len(counter.runtime_calls) == 2  # the cached counts, no second AWS call
+
+
+def test_a_larger_prompt_than_counted_is_refused(cap, up, counter):
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": MSGS}, headers=auth())
+    priced = r.json()["input_tokens"]
+    counter.n = 500  # the browser sends a longer prompt than it counted
+    longer = [{"role": "user", "content": "Compare two plans. " + "x" * 2000}]
+    r = client.post("/v1/chat/panel", json=pbody(messages=longer), headers=auth(ptoken(panel=grant(input_tokens=priced))))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "panel_grant_mismatch"
+    assert up.calls == []
+
+
+@pytest.mark.parametrize("tok_over,body,status,code", [
+    ({"tier": "free", "scopes": ["gen:models"]}, {"models": [SONNET, OPUS], "messages": MSGS}, 402, "payment_required"),
+    ({}, {"models": [SONNET], "messages": MSGS}, 400, "panel_size"),
+    ({}, {"models": [SONNET, "no-such-model"], "messages": MSGS}, 404, "unknown_model"),
+    ({}, {"models": [SONNET, OPUS], "messages": []}, 400, "bad_request"),
+])
+def test_count_route_refusals(cap, counter, tok_over, body, status, code):
+    r = client.post("/v1/chat/panel/count", json=body, headers=auth(token(**tok_over)))
+    assert r.status_code == status and r.json()["error"]["code"] == code
+    assert counter.runtime_calls == []
+
+
+def test_foundation_id_and_estimate():
+    assert token_count.foundation_id("us.anthropic.claude-sonnet-5-5") == "anthropic.claude-sonnet-5-5"
+    assert token_count.foundation_id("global.anthropic.x") == "anthropic.x"
+    assert token_count.foundation_id("anthropic.claude-haiku-4-5-20251001-v1:0") == "anthropic.claude-haiku-4-5-20251001-v1:0"
+    msgs = [{"role": "user", "content": "abcd" * 100}]
+    chars = len('[{"role":"user","content":"' + "abcd" * 100 + '"}]')
+    assert token_count.estimate_tokens(msgs) == -(-(-(-chars // 4)) * 5 // 4) + 1000
+
+
+def test_real_count_models_are_claude_on_bedrock_only():
+    real = sorted(e.public_id for e in catalog.CATALOG if token_count.has_real_count(e))
+    assert real and all(e.startswith("claude-") for e in real)
+    assert all(catalog.resolve(m).backend == "bedrock" for m in real)
+
+
+def test_the_anthropic_route_takes_text_only():
+    with pytest.raises(token_count.CountUnavailable):
+        token_count.anthropic_count_body("m", {"messages": [{"role": "user", "content": [{"image": {}}]}]})
+
+
+def test_count_cache_expires():
+    now = [0.0]
+    c = token_count.CountCache(ttl=10, clock=lambda: now[0])
+    c.put(token_count.TokenCount("m", 5, "estimate"), MSGS)
+    assert c.get("m", MSGS).input_tokens == 5 and c.get("m", [{"role": "user", "content": "other"}]) is None
+    now[0] = 11
+    assert c.get("m", MSGS) is None

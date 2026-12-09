@@ -54,11 +54,34 @@ Design: oasis-cloud `.swarm/OX_AI_MODEL_PANEL_DESIGN.md`. Code: `src/oasis_gener
 
 One prompt goes to 2 or more models in parallel. Paid tiers only. Limit 4 models; 10 on tier `max`.
 
-Token: a panel token from oasis-auth `POST /capability/panel_token` (body
-`{"models": [..], "prompt_tokens": n, "max_tokens": {"<id>": n, ..}}`, Firebase ID token). Auth checks the spend cap
-against the whole panel and signs a 180 s capability token with the claim
-`panel: {"models", "prompt_tokens", "max_tokens", "estimate_credits"}`. `prompt_tokens` is the length of the JSON of
-the `messages` array (no spaces) divided by 4, rounded up. The gateway uses each panel token one time.
+Order of calls (input count, Mike 2026-12-09):
+
+1. Gateway `POST /v1/chat/panel/count` with the normal capability token. Body `{"models": [..], "messages": [..]}`.
+   Answer `{"input_tokens": {"<id>": n}, "method": {"<id>": "<method>"}}` (Cache-Control no-store). Methods:
+   - `bedrock_count_tokens`: Claude on Bedrock (provider `anthropic`, backend `bedrock`). bedrock-runtime
+     CountTokens with the Converse input of the real call (messages and system blocks), model = the foundation
+     model id (the inference profile id without its geography prefix). Exact.
+   - `bedrock_mantle_count_tokens`: the same Claude models when bedrock-runtime answers ValidationException
+     "not supported" (AWS: some Claude models offered only through cross-Region inference).
+     `POST https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages/count_tokens`. Exact. Text blocks only.
+   - `estimate`: every other model (no CountTokens). JSON characters of `messages` / 4, rounded up, x 1.25 +
+     1,000. A labeled upper bound in practice, not a count.
+   A count that fails (access denied, throttling, network, a block the route cannot take) answers 503
+   `token_count_unavailable` with `Retry-After: 5`. There is no silent fall back to the estimate (fail closed).
+   Errors also: 400 `bad_request`, 400 `panel_size`, 402 `panel_requires_paid_plan`, 404 `unknown_model`.
+2. oasis-auth `POST /capability/panel_token` (Firebase ID token), body
+   `{"models": [..], "input_tokens": {"<id>": n}, "max_tokens": {"<id>": n}}`. Auth prices exactly these input
+   counts plus exactly `max_tokens` output, checks the spend cap against the whole panel, and signs a 180 s
+   capability token with the claim `panel: {"models", "input_tokens", "max_tokens", "estimate_credits"}`.
+3. Gateway `POST /v1/chat/panel` (below) with the panel token. Before the first upstream call, the gateway counts
+   the prompt again (a count from step 1 is kept 300 s on the gateway task, key = model + SHA-256 of the
+   messages) and refuses a model whose count is larger than `input_tokens[<id>]` (403 `panel_grant_mismatch`).
+   A failed count answers 503 `token_count_unavailable` and does NOT use the panel token. The gateway uses each
+   panel token one time.
+
+IAM for the gateway task role: `bedrock:CountTokens` (foundation-model resources) and
+`bedrock-mantle:CountTokens` (`arn:aws:bedrock-mantle:<region>:<account>:project/default`). CountTokens has no
+charge.
 
 Output limit (hard stop): for each model the gateway sends exactly `max_tokens[<id>]` upstream as the output limit.
 The value must be an integer from 1 to the model's `capabilities.default_max_tokens` (`GET /v1/models`: the default
@@ -93,5 +116,6 @@ Errors before the stream (besides the `/v1/chat/stream` errors):
 | 400 | `panel_size` | fewer than 2, more than the tier limit, or a model two times (`min_models`, `max_models` in the body) |
 | 402 | `panel_requires_paid_plan` | not a paid tier |
 | 403 | `panel_grant_required` | the token has no `panel` claim |
-| 403 | `panel_grant_mismatch` | other models than the claim, a prompt more than 25% + 1,000 tokens larger than the claim, or a missing or out-of-range `max_tokens` for a model |
+| 403 | `panel_grant_mismatch` | other models than the claim, no `input_tokens` for each model, a prompt whose input count is larger than `input_tokens[<id>]`, or a missing or out-of-range `max_tokens` for a model |
 | 409 | `panel_grant_used` | the panel token was already used |
+| 503 | `token_count_unavailable` | the input count failed (fail closed); the panel token is not used, `Retry-After: 5` |

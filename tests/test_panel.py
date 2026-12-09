@@ -258,6 +258,23 @@ def test_blocked_user_is_429(cap, up):
     assert up.calls == []
 
 
+def test_a_full_spend_pool_refuses_both_panel_routes_before_any_call(cap, up, counter):
+    # oasis-generation#20 (org spend cap): the pool check is in _metered_caller, so the
+    # panel routes get it as /v1/chat/stream does.
+    from oasis_generation import org_spend
+    from oasis_generation.org_spend import SpendPools
+
+    rt, _ = cap
+    rt.org_spend = SpendPools({"paid": (1.0, 0.0)}, clock=rt.clock)
+    org_spend.set_active(rt.org_spend)
+    rt.org_spend.pool("paid").add(5)
+    r = client.post("/v1/chat/panel/count", json={"models": [SONNET, OPUS], "messages": MSGS}, headers=auth())
+    assert r.status_code == 429 and r.json()["error"]["code"] == "org_spend_cap_reached"
+    r = client.post("/v1/chat/panel", json=pbody(), headers=auth(ptoken()))
+    assert r.status_code == 429 and r.json()["error"]["code"] == "org_spend_cap_reached"
+    assert up.calls == [] and counter.runtime_calls == []
+
+
 def test_unknown_model_404(cap, up):
     tok = ptoken(panel=grant((SONNET, "no-such-model")))
     r = client.post("/v1/chat/panel", json=pbody((SONNET, "no-such-model")), headers=auth(tok))

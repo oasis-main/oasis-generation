@@ -4,19 +4,23 @@ The gateway adds the provider cost of every metered call to one NAMED pool:
 
   free     /v1/chat/stream, capability token with tier "free"
   paid     /v1/chat/stream, any other tier (a paid user is limited by the per-user
-           cap in auth, `spend_cap_reached`, not by the free pool)
+           cap in auth, `spend_cap_reached`, not by the free pool; the paid pool cap
+           is a second limit above the per-user caps)
   service  /v1/chat/completions, service token (fleet bots, internal callers)
 
 Each pool has its own cap. When a pool is at its cap, the route answers HTTP 429
 `org_spend_cap_reached` with `Retry-After` = the seconds to the next 00:00 UTC (daily
 cap) or to the first day of the next month, 00:00 UTC (monthly cap).
+When a call takes a pool over its cap, the gateway logs one error line that holds
+the code "<pool>_pool_cap_reached" (for example "paid_pool_cap_reached"), for an alarm.
 
 Caps (Settings, USD; 0 = no cap):
   ORG_SPEND_CAP_MONTHLY_USD  monthly cap of the "free" pool. Default 100.
   ORG_SPEND_CAP_DAILY_USD    optional daily cap of the "free" pool. Default 0 (off).
+  ORG_SPEND_CAP_PAID_MONTHLY_USD  monthly cap of the "paid" pool. Default 2500.
   ORG_SPEND_POOL_CAPS        caps of other pools: "name:monthly[:daily],...", for
                              example "service:0,paid:500:50". A pool that is not named
-                             has no cap. An entry for "free" replaces the two values above.
+                             has no cap. An entry for "free" or "paid" replaces the values above.
   ORG_SPEND_STATE_FILE       optional JSON file; keeps the day and month totals of each
                              pool over a restart.
 
@@ -233,9 +237,12 @@ class OrgSpendPool:
                         (self.monthly_usd, m_before, self._month_spent, self._month),
                         (self.daily_usd, d_before, self._day_spent, self._day.isoformat())):
                     if cap > 0 and before < cap <= after:
-                        logger.error("spend pool %r reached its cap: %.4f USD of %.2f USD for %s; "
+                        # One distinct code per pool ("paid_pool_cap_reached", ...), so a
+                        # CloudWatch metric filter can alarm on one pool.
+                        logger.error("%s_pool_cap_reached: spend pool %r reached its cap: "
+                                     "%.4f USD of %.2f USD for %s; "
                                      "calls in this pool answer 429 until the window ends",
-                                     self.name, after, cap, window)
+                                     self.name, self.name, after, cap, window)
             if self._on_change:
                 self._on_change()
         except Exception:  # noqa: BLE001
@@ -280,7 +287,8 @@ class SpendPools:
 
     @classmethod
     def from_settings(cls, settings, clock: Callable[[], float] = time.time) -> SpendPools:
-        caps = {FREE_POOL: (settings.org_spend_cap_monthly_usd, settings.org_spend_cap_daily_usd)}
+        caps = {FREE_POOL: (settings.org_spend_cap_monthly_usd, settings.org_spend_cap_daily_usd),
+                PAID_POOL: (settings.org_spend_cap_paid_monthly_usd, 0.0)}
         caps.update(parse_pool_caps(settings.org_spend_pool_caps))
         return cls(caps, settings.org_spend_state_file, clock=clock)
 

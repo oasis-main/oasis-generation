@@ -149,6 +149,9 @@ class CatalogEntry(BaseModel):
     # for a model whose billed input tokens were shown equal to the sister's
     # count; re-check when a new model is added. None = count this model itself.
     count_with: str | None = None
+    # Local tokenizer rule (local_tokens.RULES) for a model with no server count
+    # route (no CountTokens; dev probe 2026-12-09). None = labeled estimate.
+    local_tokenizer: str | None = None
     notes: str = ""
 
     def capabilities(self) -> dict:
@@ -228,6 +231,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gemma-4-12b-it",
         provider="google",
+        local_tokenizer="gemma-4",
         upstream_id="huggingface.co/unsloth/gemma-4-12b-it-gguf:Q4_K_M",
         tier="S",
         enabled=False,
@@ -237,6 +241,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gemma-4-12b-coder",
         provider="google",
+        local_tokenizer="gemma-4",
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-coder-fable5-composer2.5-v1-gguf:Q4_K_M",
         tier="S",
         enabled=True,
@@ -251,6 +256,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gemma-4-12b-agentic",
         provider="google",
+        local_tokenizer="gemma-4",
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-agentic-fable5-composer2.5-v2-3.5x-tau2-gguf:Q4_K_M",
         tier="S",
         enabled=True,
@@ -350,6 +356,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gpt-6-astra",
         provider="openai",
+        local_tokenizer="o200k",
         upstream_id="us.openai.gpt-6-astra",
         tier="bedrock",
         enabled=True,
@@ -366,6 +373,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gpt-6.1-sol",
         provider="openai",
+        local_tokenizer="o200k",
         upstream_id="us.openai.gpt-6.1-sol",
         tier="bedrock",
         enabled=True,
@@ -518,6 +526,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="nova-2-lite",
         provider="amazon",
+        local_tokenizer="nova",
         upstream_id="us.amazon.nova-2-lite-v1:0",
         tier="bedrock",
         enabled=True,
@@ -531,6 +540,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="nova-micro",
         provider="amazon",
+        local_tokenizer="nova",
         upstream_id="us.amazon.nova-micro-v1:0",
         tier="bedrock",
         enabled=True,
@@ -543,6 +553,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="llama3-3-70b",
         provider="meta",
+        local_tokenizer="llama-3.3",
         upstream_id="us.meta.llama3-3-70b-instruct-v1:0",
         tier="bedrock",
         enabled=True,
@@ -555,6 +566,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="glm-5",
         provider="zhipu",
+        local_tokenizer="glm-5",
         upstream_id="zai.glm-5",
         tier="bedrock",
         enabled=True,
@@ -573,6 +585,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gpt-5.6-sol",
         provider="openai",
+        local_tokenizer="o200k",
         upstream_id="openai.gpt-5.6-sol",
         tier="bedrock",
         enabled=True,
@@ -600,6 +613,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gpt-5.6-luna",
         provider="openai",
+        local_tokenizer="o200k",
         upstream_id="openai.gpt-5.6-luna",
         tier="bedrock",
         enabled=True,
@@ -628,6 +642,7 @@ CATALOG: list[CatalogEntry] = [
     CatalogEntry(
         public_id="gpt-5.6-terra",
         provider="openai",
+        local_tokenizer="o200k",
         upstream_id="openai.gpt-5.6-terra",
         tier="bedrock",
         enabled=True,

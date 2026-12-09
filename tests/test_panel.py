@@ -386,8 +386,10 @@ def test_grants_expire():
 COUNT_MSGS = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Compare two plans."}]
 
 
-def test_count_route_gives_a_real_count_for_claude_and_a_labeled_estimate_for_other_models(cap, counter):
+def test_count_route_gives_a_real_count_for_claude_and_a_labeled_estimate_for_other_models(cap, counter, monkeypatch):
     other = "gpt-6-astra"  # Bedrock Converse, provider openai: no CountTokens path
+    # A model with no local tokenizer gets the labeled estimate (local counts: test_local_tokens.py).
+    monkeypatch.setattr(catalog.resolve(other), "local_tokenizer", None)
     r = client.post("/v1/chat/panel/count", json={"models": [OPUS, other], "messages": COUNT_MSGS}, headers=auth())
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"

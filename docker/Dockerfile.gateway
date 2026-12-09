@@ -1,4 +1,5 @@
-# oasis-generation gateway — CPU-only, stays slim (target < 300 MB).
+# oasis-generation gateway — CPU-only, stays slim (target < 300 MB; the panel
+# tokenizer files add about 70 MB).
 # Weights are NEVER baked into images (oasis-voice VOICE-001 lesson).
 #
 # Reproducible on purpose (GEN-008, Mike 2026-10-19): the base image is pinned by
@@ -13,7 +14,9 @@ FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PYTHONPATH=/app/src
+    PYTHONPATH=/app/src \
+    TOKENIZER_DIR=/app/tokenizers \
+    TIKTOKEN_CACHE_DIR=/app/tokenizers/tiktoken
 
 WORKDIR /app
 COPY docker/requirements-gateway.lock /tmp/requirements.lock
@@ -22,6 +25,12 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.lock \
 # The package runs from source (PYTHONPATH): `pip install .` would fetch an
 # unpinned build backend at build time.
 COPY src ./src
+# Model panel input counts (local_tokens.py): the tokenizer files are baked in, so
+# the gateway never fetches one at request time. Each Hugging Face file comes from
+# a pinned revision and must match its SHA-256; tiktoken checks o200k_base itself.
+# About 70 MB (GLM-5 20 MB, Gemma 4 32 MB, Llama 3.3 17 MB, o200k 3.6 MB).
+COPY scripts/fetch_tokenizers.py /tmp/fetch_tokenizers.py
+RUN python /tmp/fetch_tokenizers.py && rm /tmp/fetch_tokenizers.py
 
 # Non-root. Host folders mounted at /usage and /state must be writable by uid
 # 10001 on a Linux host (Docker Desktop on macOS maps ownership itself).

@@ -24,9 +24,15 @@ count equals the billed Converse inputTokens of all three). Re-check it for each
 new model that gets a `count_with`. A sister that is missing, disabled, not
 Claude on Bedrock, or itself counted through a sister is refused (fail closed).
 
-Every other model: a labeled estimate (method "estimate"): the JSON characters
-of the messages / 4, then x 1.25 + 1,000 (the old slack), so the number is an
-upper bound in practice, not an exact count.
+Every other model has no server count (dev probe 2026-12-09: bedrock-runtime
+CountTokens "doesn't support counting tokens"; mantle /openai/v1/responses/
+input_tokens HTTP 405). A model with a catalog `local_tokenizer` is counted in the
+gateway (local_tokens.py: methods tiktoken_o200k, hf_tokenizer,
+tokenizer_approx). The labeled estimate (method "estimate": the JSON characters
+of the messages / 4, then x 1.25 + 1,000) is the last fall back: a model with no
+local tokenizer, a tokenizer file missing from the image, or a non-text part.
+These models never had a server count, so a local fault gives the estimate, not
+a 503.
 
 Fail closed: a count error (access denied, throttling, network, a content block
 that the Anthropic route cannot take) raises CountUnavailable, and the panel is
@@ -44,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
@@ -51,7 +58,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from . import local_tokens
 from .catalog import CatalogEntry
+
+log = logging.getLogger(__name__)
 
 METHOD_BEDROCK = "bedrock_count_tokens"
 METHOD_MANTLE = "bedrock_mantle_count_tokens"
@@ -168,6 +178,17 @@ def _mantle_count(region: str, body: dict) -> int:
     return int(r.json()["input_tokens"])
 
 
+def local_count(entry: CatalogEntry, messages: list) -> TokenCount:
+    """Local tokenizer count, else the labeled estimate (never raises)."""
+    if entry.local_tokenizer:
+        try:
+            n, method = local_tokens.count(entry.local_tokenizer, messages)
+            return TokenCount(entry.public_id, n, method)
+        except local_tokens.LocalCountUnavailable as exc:
+            log.warning("local token count for %s fell back to the estimate: %s", entry.public_id, exc)
+    return TokenCount(entry.public_id, estimate_tokens(messages), METHOD_ESTIMATE)
+
+
 def _is_unsupported(exc: Exception) -> bool:
     code = getattr(exc, "response", {}).get("Error", {}).get("Code", "") if hasattr(exc, "response") else ""
     return code == "ValidationException" and any(h in str(exc).lower() for h in _UNSUPPORTED_HINTS)
@@ -178,7 +199,7 @@ def count_one(entry: CatalogEntry, messages: list, region: str,
               mantle_count: Callable[[str, dict], int] | None = None) -> TokenCount:
     """The count for one model (sync: boto3 is sync). Raises CountUnavailable."""
     if not has_real_count(entry):
-        return TokenCount(entry.public_id, estimate_tokens(messages), METHOD_ESTIMATE)
+        return local_count(entry, messages)
     runtime_count = runtime_count or _runtime_count
     mantle_count = mantle_count or _mantle_count
     route = count_route(entry)

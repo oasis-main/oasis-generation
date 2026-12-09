@@ -47,8 +47,8 @@ def test_hf_tokenizer_glm_5_is_18_plus_4_per_message_plus_4():
 
 
 @needs_files
-@pytest.mark.parametrize("name", ["gemma-4", "llama-3.3"])
-def test_hf_tokenizer_gemma_4_and_llama_3_3(name):
+@pytest.mark.parametrize("name", ["gemma-4"])
+def test_hf_tokenizer_gemma_4(name):
     assert local_tokens._load(name)(TEXT) == 18
     assert local_tokens.count(name, ONE) == (18 + 4 + 4, "hf_tokenizer")
 
@@ -72,7 +72,7 @@ EXPECTED = {
     "gpt-6-astra": "tiktoken_o200k", "gpt-6.1-sol": "tiktoken_o200k", "gpt-5.6-sol": "tiktoken_o200k",
     "gpt-5.6-luna": "tiktoken_o200k", "gpt-5.6-terra": "tiktoken_o200k",
     "glm-5": "hf_tokenizer", "gemma-4-12b-coder": "hf_tokenizer", "gemma-4-12b-agentic": "hf_tokenizer",
-    "llama3-3-70b": "hf_tokenizer", "nova-micro": "tokenizer_approx", "nova-2-lite": "tokenizer_approx",
+    "nova-micro": "tokenizer_approx", "nova-2-lite": "tokenizer_approx",
 }
 
 

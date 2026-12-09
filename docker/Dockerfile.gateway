@@ -28,7 +28,7 @@ COPY src ./src
 # Model panel input counts (local_tokens.py): the tokenizer files are baked in, so
 # the gateway never fetches one at request time. Each Hugging Face file comes from
 # a pinned revision and must match its SHA-256; tiktoken checks o200k_base itself.
-# About 70 MB (GLM-5 20 MB, Gemma 4 32 MB, Llama 3.3 17 MB, o200k 3.6 MB).
+# About 56 MB (GLM-5 20 MB, Gemma 4 32 MB, o200k 3.6 MB).
 COPY scripts/fetch_tokenizers.py /tmp/fetch_tokenizers.py
 RUN python /tmp/fetch_tokenizers.py && rm /tmp/fetch_tokenizers.py
 

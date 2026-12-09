@@ -72,8 +72,8 @@ Order of calls (input count, Mike 2026-12-09):
      mantle `/openai/v1/responses/input_tokens` HTTP 405) are counted in the gateway (`local_tokens.py`). The
      count is the text tokens of the messages plus a chat overhead chosen from the billed `inputTokens`:
      - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-5.6-*. o200k_base + 6 per message + 2.
-     - `hf_tokenizer`: glm-5 (zai-org/GLM-5), gemma-4-12b-* (google/gemma-4-12b-it), llama3-3-70b
-       (unsloth/Llama-3.3-70B-Instruct). Tokens + 4 per message + 4.
+     - `hf_tokenizer`: glm-5 (zai-org/GLM-5), gemma-4-12b-* (google/gemma-4-12b-it).
+       Tokens + 4 per message + 4.
      - `tokenizer_approx`: nova-micro, nova-2-lite (no public tokenizer). ceil(o200k x 1.2) + 8 per message + 64.
      A system message counts as a message. The tokenizer files are in the image (pinned revision + SHA-256);
      the gateway never fetches one at request time.

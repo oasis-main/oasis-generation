@@ -17,8 +17,6 @@ from the provider's billed usage.inputTokens so that the count is not below it:
                                                    (billed: +5, +8, +9)
   hf_tokenizer      gemma-4-12b-* (google/         tokens + 4 per message + 4
                     gemma-4-12b-it)                (chat template overhead)
-  hf_tokenizer      llama3-3-70b (unsloth/         tokens + 4 per message + 4
-                    Llama-3.3-70B-Instruct)
   tokenizer_approx  nova-micro, nova-2-lite        ceil(o200k x 1.2) + 8 per message
                                                    + 64 (no public tokenizer; o200k
                                                    = nova-micro on English, x1.13 on
@@ -76,8 +74,6 @@ HF_FILES: dict[str, HfTokenizerFile] = {f.name: f for f in (
                     "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d", 20217442),
     HfTokenizerFile("gemma-4", "google/gemma-4-12b-it", "43c9d014b231474fa7212dbb48a762566c2b255d",
                     "9788bdb6a021b3170357cd3587b5d622b1177561ad3c5bf43d73728fd71aeacb", 32157161),
-    HfTokenizerFile("llama-3.3", "unsloth/Llama-3.3-70B-Instruct", "99cd0d2c829e92a67c844f9144c2509632e5c87f",
-                    "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b", 17209920),
 )}
 
 
@@ -95,7 +91,6 @@ RULES: dict[str, Rule] = {
     "o200k": Rule(METHOD_TIKTOKEN, "o200k", per_message=6, fixed=2),
     "glm-5": Rule(METHOD_HF, "glm-5", per_message=4, fixed=4),
     "gemma-4": Rule(METHOD_HF, "gemma-4", per_message=4, fixed=4),
-    "llama-3.3": Rule(METHOD_HF, "llama-3.3", per_message=4, fixed=4),
     "nova": Rule(METHOD_APPROX, "o200k", per_message=8, fixed=64, scale=1.2),
 }
 

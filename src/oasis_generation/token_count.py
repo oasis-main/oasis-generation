@@ -14,6 +14,16 @@ this order:
      (SigV4, service "bedrock-mantle"). IAM: bedrock-mantle:CountTokens.
   CountTokens has no charge (AWS user guide, "count-tokens").
 
+A Claude model that AWS cannot count on either route names a sister model in the
+catalog (`count_with`, for example Sonnet 5.5 and Haiku 5.5 -> Opus 5.5). The
+count is then the sister's count (same order: runtime, then mantle), and the
+method label says so: "<method>_via_<sister>", for example
+"bedrock_mantle_count_tokens_via_opus_5_5". This is exact only when the two
+models share a tokenizer: checked for the 5.5 models on 2026-12-09 (the Opus 5.5
+count equals the billed Converse inputTokens of all three). Re-check it for each
+new model that gets a `count_with`. A sister that is missing, disabled, not
+Claude on Bedrock, or itself counted through a sister is refused (fail closed).
+
 Every other model: a labeled estimate (method "estimate"): the JSON characters
 of the messages / 4, then x 1.25 + 1,000 (the old slack), so the number is an
 upper bound in practice, not an exact count.
@@ -66,6 +76,25 @@ class TokenCount:
 
 def has_real_count(entry: CatalogEntry) -> bool:
     return entry.provider == "anthropic" and entry.backend == "bedrock"
+
+
+def count_route(entry: CatalogEntry) -> CatalogEntry:
+    """The catalog entry whose CountTokens route counts `entry`: the entry itself,
+    or its `count_with` sister. Raises CountUnavailable for a bad sister."""
+    if not entry.count_with:
+        return entry
+    from .catalog import resolve
+
+    sister = resolve(entry.count_with)
+    if sister is None or not has_real_count(sister) or sister.count_with or sister.public_id == entry.public_id:
+        raise CountUnavailable(f"{entry.public_id}: count_with {entry.count_with!r} is not a countable model")
+    return sister
+
+
+def via_label(method: str, sister: CatalogEntry) -> str:
+    """bedrock_count_tokens + claude-opus-5-5 -> bedrock_count_tokens_via_opus_5_5."""
+    name = sister.public_id.removeprefix("claude-")
+    return f"{method}_via_" + "".join(c if c.isalnum() else "_" for c in name)
 
 
 def foundation_id(upstream_id: str) -> str:
@@ -152,17 +181,22 @@ def count_one(entry: CatalogEntry, messages: list, region: str,
         return TokenCount(entry.public_id, estimate_tokens(messages), METHOD_ESTIMATE)
     runtime_count = runtime_count or _runtime_count
     mantle_count = mantle_count or _mantle_count
-    conv = converse_count_input(entry, messages)
-    model = foundation_id(entry.upstream_id)
+    route = count_route(entry)
+
+    def label(method: str) -> str:
+        return method if route is entry else via_label(method, route)
+
+    conv = converse_count_input(route, messages)
+    model = foundation_id(route.upstream_id)
     try:
-        return TokenCount(entry.public_id, runtime_count(region, model, conv), METHOD_BEDROCK)
+        return TokenCount(entry.public_id, runtime_count(region, model, conv), label(METHOD_BEDROCK))
     except CountUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001 - every failure is fail closed, except "unsupported"
         if not _is_unsupported(exc):
             raise CountUnavailable(f"bedrock CountTokens failed for {entry.public_id}: {type(exc).__name__}") from exc
     try:
-        return TokenCount(entry.public_id, mantle_count(region, anthropic_count_body(model, conv)), METHOD_MANTLE)
+        return TokenCount(entry.public_id, mantle_count(region, anthropic_count_body(model, conv)), label(METHOD_MANTLE))
     except CountUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001

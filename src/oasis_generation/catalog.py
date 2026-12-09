@@ -551,19 +551,6 @@ CATALOG: list[CatalogEntry] = [
         "pure waste. Probed live 2026-08-28 (Converse, HTTP 200).",
     ),
     CatalogEntry(
-        public_id="llama3-3-70b",
-        provider="meta",
-        local_tokenizer="llama-3.3",
-        upstream_id="us.meta.llama3-3-70b-instruct-v1:0",
-        tier="bedrock",
-        enabled=True,
-        # client_tools stays False: Bedrock refuses tool use in streaming mode for this model (probe 2026-11-07).
-        backend="bedrock",
-        notes="Meta Llama 3.3 70B Instruct via Bedrock. Cheap open-weight "
-        "general model; no adaptive thinking. Probed live 2026-08-28 (Converse, "
-        "HTTP 200).",
-    ),
-    CatalogEntry(
         public_id="glm-5",
         provider="zhipu",
         local_tokenizer="glm-5",

@@ -144,6 +144,11 @@ class CatalogEntry(BaseModel):
     # The oasis-ai interface sends its `ui_*` tools only to a model with
     # `supports_client_tools`, so an unchecked model gets plain chat.
     client_tools: bool = False
+    # Input-token count through a sister model (token_count.py): AWS has no
+    # CountTokens for this model, and the sister has the same tokenizer. Only
+    # for a model whose billed input tokens were shown equal to the sister's
+    # count; re-check when a new model is added. None = count this model itself.
+    count_with: str | None = None
     notes: str = ""
 
     def capabilities(self) -> dict:
@@ -391,6 +396,11 @@ CATALOG: list[CatalogEntry] = [
         tier="bedrock",
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
+        # bedrock-runtime CountTokens: "doesn't support counting tokens"; bedrock-mantle
+        # has no such model (dev us-east-1, 2026-12-09). The Opus 5.5 count equals the
+        # billed Converse inputTokens of Sonnet 5.5, Haiku 5.5 and Opus 5.5 (23/23/23,
+        # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
+        count_with="claude-opus-5-5",
         backend="bedrock",
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 5.5 via Bedrock (added 2026-10-07). Inference policy "
@@ -406,6 +416,11 @@ CATALOG: list[CatalogEntry] = [
         tier="bedrock",
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
+        # bedrock-runtime CountTokens: "doesn't support counting tokens"; bedrock-mantle
+        # has no such model (dev us-east-1, 2026-12-09). The Opus 5.5 count equals the
+        # billed Converse inputTokens of Sonnet 5.5, Haiku 5.5 and Opus 5.5 (23/23/23,
+        # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
+        count_with="claude-opus-5-5",
         backend="bedrock",
         # Thinking off is accepted at effort low/medium/high (xhigh/max 400).
         # Used by short classification calls (model-select decider: effort

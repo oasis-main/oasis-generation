@@ -64,6 +64,10 @@ Order of calls (input count, Mike 2026-12-09):
    - `bedrock_mantle_count_tokens`: the same Claude models when bedrock-runtime answers ValidationException
      "not supported" (AWS: some Claude models offered only through cross-Region inference).
      `POST https://bedrock-mantle.<region>.api.aws/anthropic/v1/messages/count_tokens`. Exact. Text blocks only.
+   - `<method>_via_<sister>` (for example `bedrock_mantle_count_tokens_via_opus_5_5`): a Claude model that AWS
+     cannot count on either route, counted through its catalog `count_with` sister (same order: runtime, then
+     mantle). Sonnet 5.5 and Haiku 5.5 -> Opus 5.5: the Opus 5.5 count equals the billed Converse `inputTokens`
+     of all three (checked 2026-12-09). Re-check the tokenizer match for each new model with a sister.
    - `estimate`: every other model (no CountTokens). JSON characters of `messages` / 4, rounded up, x 1.25 +
      1,000. A labeled upper bound in practice, not a count.
    A count that fails (access denied, throttling, network, a block the route cannot take) answers 503

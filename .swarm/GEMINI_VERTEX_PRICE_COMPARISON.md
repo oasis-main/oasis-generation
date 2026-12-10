@@ -237,7 +237,7 @@ Two readings give a consistent result:
 - Reading A (GEN-014 section 7.3 as written): the standard Gemini models are in RC Delinked with staff review of flagged prompts. The same rule puts the Frontier Models in RC Delinked.
 - Reading B (the Bedrock line, strict): staff review by the host = RC Contribute, as for Fable. Then all five Gemini models are RC Contribute, not only the Frontier Models.
 
-The catalog uses reading A, because GEN-014 section 7.3 is a decision that Mike made and reading A gives the lowest class. Reading "standard = Delinked, Frontier = Contribute" has no support in the terms: the human review term is the same clause for the two groups.
+**Decision (Mike, 2026-12-10): reading A. All Gemini models are RC Delinked.** Follow-up outside this repository: add one sentence to GEN-014 section 3 that RC Delinked permits host staff review of flagged content. The catalog used reading A before the decision, because GEN-014 section 7.3 is a decision that Mike made and reading A gives the lowest class. Reading "standard = Delinked, Frontier = Contribute" has no support in the terms: the human review term is the same clause for the two groups.
 
 | Model | Class now (online terms) | Class with a Cloud Master Agreement |
 |---|---|---|

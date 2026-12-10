@@ -736,9 +736,9 @@ CATALOG: list[CatalogEntry] = [
     # days, not only flagged content) is inside "the host keeps content for
     # abuse checks". With a Cloud Master Agreement: standard -> RC Zero,
     # Frontier -> RC Delinked (the 30-day log stays, no human review).
-    # OPEN (pull request 26): a strict reading of the Bedrock boundary (staff
-    # review = RC Contribute, as for Fable) moves ALL five Gemini models to RC
-    # Contribute. The definitions do not decide between the two readings.
+    # DECIDED (Mike, 2026-12-10): all Gemini models are RC Delinked. The strict
+    # reading of the Bedrock boundary (staff review = RC Contribute, as for
+    # Fable) was the other option; it would move all five models together.
     #
     # Thinking level by profile (Mike, 2026-12-10): fast / balanced / deep set
     # the Gemini `thinking_level`; an explicit reasoning_effort wins (the user

@@ -21,6 +21,11 @@ Backends (GEN-003 provider fanout):
                      API (GPT-5.6-sol). NOT Converse. `base_url` is the mantle
                      endpoint. Backend module not built yet — entries stay
                      disabled (design doc §2.4).
+  - "vertex"       — Google Vertex AI through the `google-genai` SDK (Gemini).
+                     `upstream_id` is the Vertex model id. Auth is Workload
+                     Identity Federation from the gateway's AWS role, or
+                     Application Default Credentials; no key file. Served only
+                     when a Vertex project is configured. See vertex.py.
 
 The frontier models below all resolve through Bedrock on a single AWS key, so
 the catalog's aspirational self-hosted tiers (glm-5.2, deepseek-v4-*) can be
@@ -32,7 +37,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Backend = Literal["runner", "openai_compat", "bedrock", "bedrock_mantle"]
+Backend = Literal["runner", "openai_compat", "bedrock", "bedrock_mantle", "vertex"]
+
+# GEN-014 section 3: the lowest retention class that the provider terms of a
+# model allow. zero < delinked < contribute.
+RetentionClass = Literal["zero", "delinked", "contribute"]
 
 
 # The output-token limit when a model has no inference profile (bedrock.py
@@ -152,6 +161,15 @@ class CatalogEntry(BaseModel):
     # Local tokenizer rule (local_tokens.RULES) for a model with no server count
     # route (no CountTokens; dev probe 2026-12-09). None = labeled estimate.
     local_tokenizer: str | None = None
+    # Tokens added to a server count that is below the billed input count
+    # (vertex.count_tokens): fixed + per_message x messages. Gemini 4 only:
+    # Vertex countTokens leaves out the chat framing that Google bills.
+    count_fixed: int = 0
+    count_per_message: int = 0
+    # GEN-014 section 5 step 1: the lowest retention class that may call this
+    # model. None = not classified yet. The gateway does not enforce the class
+    # yet (GEN-014 section 5 steps 2 to 5); /v1/models shows it.
+    min_class: RetentionClass | None = None
     notes: str = ""
 
     def capabilities(self) -> dict:
@@ -180,6 +198,7 @@ class CatalogEntry(BaseModel):
                 "supports_client_tools": self.client_tools,
                 "provider": self.provider,
                 "default_max_tokens": self.default_max_tokens(),
+                "min_class": self.min_class,
             }
         thinking_on = inf.thinking in ("adaptive", "always_on")
         # Effort choices, in profile order (fast->balanced->deep), deduped.
@@ -209,6 +228,7 @@ class CatalogEntry(BaseModel):
             "supports_client_tools": self.client_tools,
             "provider": self.provider,
             "default_max_tokens": self.default_max_tokens(),
+            "min_class": self.min_class,
         }
 
     def default_max_tokens(self) -> int:
@@ -650,6 +670,91 @@ CATALOG: list[CatalogEntry] = [
         "Responses API path and inference contract. Probed live 2026-08-28 "
         "(HTTP 200), same cold-start behaviour as luna. Relative cost vs sol "
         "not established — see the luna note.",
+    ),
+    # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
+    # Mike, 2026-12-10: gemini-3.8-flash and gemini-3.5-flash-lite go on the
+    # roster; Gemini 4 after the price comparison
+    # (.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md). Every entry was called on the
+    # cache-on project at location "global" on 2026-12-10 (hello@ user
+    # credentials; the WIF path is not applied yet).
+    #
+    # Class: Google has no Cloud Master Agreement with us, so Google can log a
+    # flagged prompt for up to 90 days (standard models) -> RC Delinked. The
+    # "Google Frontier Models" (Gemini 4 Neon, Gemini 4 Carbon) log every prompt
+    # and response for up to 30 days, with human review of flagged prompts for a
+    # customer on the online terms -> marked "contribute" until Mike decides.
+    #
+    # Served only when a Vertex project is configured (vertex.configured): with
+    # no VERTEX_PROJECT_CACHE_ON these entries are not listed and answer 404.
+    # client_tools stays False: probe_client_tools.py has not run on this
+    # backend, and the interface must send back the thought signature first.
+    # No Google Search grounding, no Google Maps grounding (vertex._check_tools).
+    CatalogEntry(
+        public_id="gemini-3.8-flash",
+        provider="google",
+        upstream_id="gemini-3.8-flash",
+        tier="vertex",
+        enabled=True,
+        backend="vertex",
+        min_class="delinked",
+        inference=_native_thinking(),
+        notes="Google Gemini 3.8 Flash on Vertex AI. Context 1,048,576, output 65,536. "
+        "Thinking is on by default (level MEDIUM) and its tokens count in max_tokens "
+        "and are billed as output; no thinking level is injected yet. Vertex "
+        "countTokens equals the billed promptTokenCount (4 of 4 shapes, 2026-12-10).",
+    ),
+    CatalogEntry(
+        public_id="gemini-3.5-flash-lite",
+        provider="google",
+        upstream_id="gemini-3.5-flash-lite",
+        tier="vertex",
+        enabled=True,
+        backend="vertex",
+        min_class="delinked",
+        # Google ignores temperature/top_p on this model and answers an error
+        # for frequency/presence penalties (never sent).
+        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
+        notes="Google Gemini 3.5 Flash-Lite on Vertex AI. Context 1,048,576, output 65,536. "
+        "Minimal thinking by default. A request whose last turn is an assistant turn "
+        "gets an error from Google. Vertex countTokens equals the billed "
+        "promptTokenCount (4 of 4 shapes, 2026-12-10).",
+    ),
+    CatalogEntry(
+        public_id="gemini-4-hydrogen",
+        provider="google",
+        upstream_id="gemini-4-hydrogen",
+        tier="vertex",
+        enabled=False,
+        backend="vertex",
+        min_class="delinked",
+        # Billed promptTokenCount = countTokens + 29 + 5 per content (7 of 7
+        # shapes, 2026-12-10: 1, 3 and 5 turns, with and without a system
+        # instruction, 2 parts in one turn).
+        count_fixed=29,
+        count_per_message=5,
+        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
+        notes="Google Gemini 4 Hydrogen on Vertex AI. DISABLED until Mike chooses the Gemini 4 "
+        "roster. Not a Google Frontier Model (abuse-monitoring page, 2026-12-10). Context "
+        "1,048,576 (input and output together), 65,536 output for one segment. Thinking "
+        "level HIGH by default; sampling parameters are ignored by Google.",
+    ),
+    CatalogEntry(
+        public_id="gemini-4-neon",
+        provider="google",
+        upstream_id="gemini-4-neon",
+        tier="vertex",
+        enabled=False,
+        backend="vertex",
+        min_class="contribute",
+        # Same overhead as Hydrogen (4 of 4 shapes, 2026-12-10).
+        count_fixed=29,
+        count_per_message=5,
+        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
+        notes="Google Gemini 4 Neon on Vertex AI. DISABLED until Mike chooses the Gemini 4 "
+        "roster AND the class. A Google Frontier Model: Google logs every prompt and "
+        "response for up to 30 days and can review flagged prompts (no Cloud Master "
+        "Agreement). That is more than RC Delinked allows, so the class here is "
+        "'contribute' until Mike decides.",
     ),
     # ---- Direct OpenAI-compatible providers (openai_compat backend) --------
     # Template, disabled: enable + set the api_key_env var to route real GPT

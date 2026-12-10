@@ -34,6 +34,13 @@ local tokenizer, a tokenizer file missing from the image, or a non-text part.
 These models never had a server count, so a local fault gives the estimate, not
 a 503.
 
+Gemini on Vertex AI (backend "vertex"): a real count from Vertex countTokens
+(vertex.count_tokens; no charge), method "vertex_count_tokens". It equals the
+billed promptTokenCount for Gemini 3.x. For Gemini 4 the billed count is higher
+by a fixed part and 5 tokens per content (dev probe 2026-12-10), so the catalog
+holds that overhead (`count_fixed`, `count_per_message`) and the method is
+"vertex_count_tokens_calibrated". Fail closed like Claude: no estimate.
+
 Fail closed: a count error (access denied, throttling, network, a content block
 that the Anthropic route cannot take) raises CountUnavailable, and the panel is
 refused (503 token_count_unavailable). There is no silent fall back to the
@@ -65,6 +72,8 @@ log = logging.getLogger(__name__)
 
 METHOD_BEDROCK = "bedrock_count_tokens"
 METHOD_MANTLE = "bedrock_mantle_count_tokens"
+METHOD_VERTEX = "vertex_count_tokens"
+METHOD_VERTEX_CALIBRATED = "vertex_count_tokens_calibrated"
 METHOD_ESTIMATE = "estimate"
 ESTIMATE_SLACK_RATIO = 1.25
 ESTIMATE_SLACK_TOKENS = 1000
@@ -84,8 +93,13 @@ class TokenCount:
     method: str
 
 
-def has_real_count(entry: CatalogEntry) -> bool:
+def _claude_on_bedrock(entry: CatalogEntry) -> bool:
     return entry.provider == "anthropic" and entry.backend == "bedrock"
+
+
+def has_real_count(entry: CatalogEntry) -> bool:
+    """A server count exists: Claude on Bedrock (CountTokens) or Gemini on Vertex (countTokens)."""
+    return _claude_on_bedrock(entry) or entry.backend == "vertex"
 
 
 def count_route(entry: CatalogEntry) -> CatalogEntry:
@@ -96,7 +110,7 @@ def count_route(entry: CatalogEntry) -> CatalogEntry:
     from .catalog import resolve
 
     sister = resolve(entry.count_with)
-    if sister is None or not has_real_count(sister) or sister.count_with or sister.public_id == entry.public_id:
+    if sister is None or not _claude_on_bedrock(sister) or sister.count_with or sister.public_id == entry.public_id:
         raise CountUnavailable(f"{entry.public_id}: count_with {entry.count_with!r} is not a countable model")
     return sister
 
@@ -194,10 +208,26 @@ def _is_unsupported(exc: Exception) -> bool:
     return code == "ValidationException" and any(h in str(exc).lower() for h in _UNSUPPORTED_HINTS)
 
 
+def vertex_count(entry: CatalogEntry, messages: list, vertex_target: Any) -> TokenCount:
+    """Vertex countTokens (plus the catalog overhead). Raises CountUnavailable."""
+    from . import vertex
+
+    if vertex_target is None:
+        raise CountUnavailable(f"{entry.public_id}: Vertex AI is not configured on the gateway")
+    try:
+        n, calibrated = vertex.count_tokens(entry, messages, vertex_target)
+    except Exception as exc:  # noqa: BLE001 - every failure is fail closed
+        raise CountUnavailable(f"vertex countTokens failed for {entry.public_id}: {type(exc).__name__}") from exc
+    return TokenCount(entry.public_id, n, METHOD_VERTEX_CALIBRATED if calibrated else METHOD_VERTEX)
+
+
 def count_one(entry: CatalogEntry, messages: list, region: str,
               runtime_count: Callable[[str, str, dict], int] | None = None,
-              mantle_count: Callable[[str, dict], int] | None = None) -> TokenCount:
+              mantle_count: Callable[[str, dict], int] | None = None,
+              vertex_target: Any = None) -> TokenCount:
     """The count for one model (sync: boto3 is sync). Raises CountUnavailable."""
+    if entry.backend == "vertex":
+        return vertex_count(entry, messages, vertex_target)
     if not has_real_count(entry):
         return local_count(entry, messages)
     runtime_count = runtime_count or _runtime_count
@@ -253,14 +283,14 @@ class CountCache:
 
 
 async def count_panel(entries: list[CatalogEntry], messages: list, region: str, cache: CountCache,
-                      use_cache: bool = True) -> dict[str, TokenCount]:
+                      use_cache: bool = True, vertex_target: Any = None) -> dict[str, TokenCount]:
     """Counts for every model, in parallel. Raises CountUnavailable on any failure."""
     async def one(e: CatalogEntry) -> TokenCount:
         if use_cache:
             hit = cache.get(e.public_id, messages)
             if hit:
                 return hit
-        c = await asyncio.to_thread(count_one, e, messages, region)
+        c = await asyncio.to_thread(count_one, e, messages, region, None, None, vertex_target)
         cache.put(c, messages)
         return c
 

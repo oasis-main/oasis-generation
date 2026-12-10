@@ -1,0 +1,645 @@
+"""Vertex AI (Gemini) backend for the gateway (GEN-014 section 7.3).
+
+Translates the gateway's OpenAI chat-completions surface <-> Gemini
+GenerateContent through the `google-genai` SDK (`vertexai=True`), so the Gemini
+models sit behind the same facade as Bedrock and the runner.
+
+Project = provider cache setting (GEN-014 B1). Vertex caching is a PROJECT
+setting, not a request setting, so the gateway holds two projects:
+  cache on   VERTEX_PROJECT_CACHE_ON   (cacheConfig retentionType DURABLE)
+  cache off  VERTEX_PROJECT_CACHE_OFF  (cacheConfig disableCache true)
+`VERTEX_PROVIDER_CACHE` (on|off, default on) selects one for every call. The
+per-user toggle is a later change: it passes `cache=` to `target()`. Fail closed:
+"off" with no cache-off project is "not configured"; the gateway never falls
+back to the cache-on project.
+
+Credentials (no key file, in the image or anywhere else):
+  1. Workload Identity Federation, when VERTEX_WIF_AUDIENCE and
+     VERTEX_SERVICE_ACCOUNT are set. The gateway signs an AWS STS
+     GetCallerIdentity request with its own AWS credentials, Google STS exchanges
+     it for a federated token, and that token impersonates the service account.
+     google-auth's built-in AWS source reads only EC2 instance metadata or the
+     AWS_ACCESS_KEY_ID variables. An ECS/Fargate task has neither (its
+     credentials come from the container endpoint 169.254.170.2), so the AWS
+     credentials come from boto3 through a custom supplier (`_BotoSupplier`).
+  2. Else Application Default Credentials (a developer's `gcloud auth
+     application-default login`, or a GCP runtime).
+
+Grounding: this module builds function-declaration tools only. Google Search,
+Google Maps and every other Google-side tool are never sent (Search grounding
+keeps data 3 days, Maps grounding 30 days; GEN-014 7.3). `_check_tools` refuses
+any other tool key before a call.
+
+Thought signatures: Gemini 3 and later return a `thought_signature` on a
+function-call part and answer HTTP 400 when a later request has that call
+without one (dev probe 2026-12-10). The signature rides on the OpenAI tool call
+as `extra_content.google.thought_signature` (base64; the shape of Google's own
+OpenAI-compatible surface). A caller that does not send it back gets Google's
+documented placeholder `skip_thought_signature_validator` (probe: HTTP 200).
+
+Usage (OpenAI shape, same contract as bedrock._usage):
+  prompt_tokens      = promptTokenCount (includes cached tokens) + toolUsePromptTokenCount
+  completion_tokens  = candidatesTokenCount + thoughtsTokenCount (Google bills
+                       thinking tokens as output)
+  cached share       = cachedContentTokenCount (implicit cache: read only, no
+                       write charge before 2027-01-12)
+
+Token count for the model panel: `count_tokens` (Vertex countTokens, no charge).
+Exact for Gemini 3.x. For Gemini 4 the billed promptTokenCount is higher by a
+fixed part plus 5 tokens per content; the catalog holds that overhead
+(`count_fixed`, `count_per_message`).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .bedrock import _content_to_text, _resolve_inference
+
+if TYPE_CHECKING:
+    from .catalog import CatalogEntry, InferenceDefaults
+    from .config import Settings
+
+logger = logging.getLogger(__name__)
+
+_SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
+_TIMEOUT_MS = 300_000
+# Google's documented placeholder for a function call that has no signature.
+SKIP_SIGNATURE = b"skip_thought_signature_validator"
+# The only tool key this backend may send. See "Grounding" above.
+_ALLOWED_TOOL_KEYS = frozenset({"function_declarations"})
+_DATA_URI_RE = re.compile(r"^data:(image/(?:png|jpe?g|gif|webp|heic|heif));base64,(.+)$", re.IGNORECASE | re.DOTALL)
+
+
+class VertexNotConfigured(Exception):
+    """No Vertex project for the selected cache setting."""
+
+
+@dataclass(frozen=True)
+class Target:
+    """Where one call goes and how it authenticates."""
+
+    project: str
+    location: str = "global"
+    wif_audience: str = ""
+    service_account: str = ""
+    aws_region: str = "us-east-1"
+
+
+def configured(settings: "Settings", cache: bool | None = None) -> bool:
+    return bool(_project(settings, cache))
+
+
+def _project(settings: "Settings", cache: bool | None) -> str:
+    use_cache = settings.vertex_provider_cache == "on" if cache is None else cache
+    return (settings.vertex_project_cache_on if use_cache else settings.vertex_project_cache_off).strip()
+
+
+def target(settings: "Settings", cache: bool | None = None) -> Target:
+    """The Vertex target for one call. `cache`: None = VERTEX_PROVIDER_CACHE;
+    True/False = the caller's own setting (the later per-user toggle).
+    Raises VertexNotConfigured; never falls back to the other project."""
+    project = _project(settings, cache)
+    if not project:
+        raise VertexNotConfigured("no Vertex AI project is configured for this cache setting")
+    return Target(
+        project=project,
+        location=settings.vertex_location,
+        wif_audience=settings.vertex_wif_audience.strip(),
+        service_account=settings.vertex_service_account.strip(),
+        aws_region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or settings.bedrock_region,
+    )
+
+
+# ---- credentials and client ---------------------------------------------------------
+
+def _wif_credentials(audience: str, service_account: str, aws_region: str):
+    """AWS -> GCP Workload Identity Federation with service account impersonation."""
+    import boto3
+    from google.auth import aws
+
+    class _BotoSupplier(aws.AwsSecurityCredentialsSupplier):
+        """AWS credentials from the boto3 default chain (ECS task role, profile, env)."""
+
+        def get_aws_security_credentials(self, context, request):
+            creds = boto3.Session().get_credentials()
+            if creds is None:
+                raise RuntimeError("no AWS credentials for Workload Identity Federation")
+            frozen = creds.get_frozen_credentials()
+            return aws.AwsSecurityCredentials(frozen.access_key, frozen.secret_key, frozen.token)
+
+        def get_aws_region(self, context, request):
+            return aws_region
+
+    return aws.Credentials(
+        audience=audience,
+        subject_token_type="urn:ietf:params:aws:token-type:aws4_request",
+        token_url="https://sts.googleapis.com/v1/token",
+        service_account_impersonation_url=(
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+            f"{service_account}:generateAccessToken"
+        ),
+        aws_security_credentials_supplier=_BotoSupplier(),
+        scopes=_SCOPES,
+    )
+
+
+def _credentials(tg: Target):
+    if tg.wif_audience and tg.service_account:
+        return _wif_credentials(tg.wif_audience, tg.service_account, tg.aws_region)
+    if tg.wif_audience or tg.service_account:
+        raise VertexNotConfigured("VERTEX_WIF_AUDIENCE and VERTEX_SERVICE_ACCOUNT must be set together")
+    import google.auth
+
+    creds, _ = google.auth.default(scopes=_SCOPES)
+    return creds
+
+
+_clients: dict[Target, Any] = {}
+_clients_lock = threading.Lock()
+
+
+def _client(tg: Target):
+    """One SDK client per target, kept for the life of the process (a client
+    that is garbage collected closes its HTTP connections: probe 2026-12-10)."""
+    with _clients_lock:
+        client = _clients.get(tg)
+        if client is None:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(
+                vertexai=True, project=tg.project, location=tg.location, credentials=_credentials(tg),
+                http_options=types.HttpOptions(timeout=_TIMEOUT_MS),
+            )
+            _clients[tg] = client
+        return client
+
+
+# ---- request translation --------------------------------------------------------------
+
+def _user_parts(content: Any) -> list[dict]:
+    """OpenAI user content (str | list of parts) -> Gemini parts (text + inline images)."""
+    if isinstance(content, str):
+        return [{"text": content}] if content else []
+    parts: list[dict] = []
+    if isinstance(content, list):
+        for p in content:
+            if isinstance(p, str):
+                if p:
+                    parts.append({"text": p})
+                continue
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type")
+            if ptype in (None, "text", "input_text") and p.get("text"):
+                parts.append({"text": str(p["text"])})
+            elif ptype == "image_url":
+                iu = p.get("image_url")
+                url = iu.get("url") if isinstance(iu, dict) else iu
+                m = _DATA_URI_RE.match(url) if isinstance(url, str) else None
+                if not m:
+                    # A remote URL would make Google fetch it; only inline data is sent.
+                    logger.info("vertex: image part dropped (not a base64 data URI)")
+                    continue
+                try:
+                    data = base64.b64decode(m.group(2), validate=False)
+                except (binascii.Error, ValueError):
+                    continue
+                mime = m.group(1).lower().replace("image/jpg", "image/jpeg")
+                parts.append({"inline_data": {"mime_type": mime, "data": data}})
+    return parts
+
+
+def _tool_args(raw: Any) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _signature_of(tool_call: dict) -> bytes:
+    """The thought signature a caller sent back on a tool call, else the placeholder."""
+    extra = tool_call.get("extra_content")
+    sig = ((extra.get("google") or {}).get("thought_signature") if isinstance(extra, dict) else None)
+    if isinstance(sig, str) and sig:
+        try:
+            return base64.b64decode(sig, validate=True)
+        except (binascii.Error, ValueError):
+            pass
+    return SKIP_SIGNATURE
+
+
+def _tools(body: dict) -> list[dict] | None:
+    """OpenAI function tools -> one Gemini tool with function declarations.
+    Any other tool type is dropped. tool_choice "none" sends no tools."""
+    tools = body.get("tools")
+    if not tools or body.get("tool_choice") == "none":
+        return None
+    decls: list[dict] = []
+    for t in tools:
+        if not isinstance(t, dict) or t.get("type") != "function":
+            continue
+        fn = t.get("function") or {}
+        name = fn.get("name")
+        if not name:
+            continue
+        decl: dict[str, Any] = {
+            "name": name,
+            "parameters_json_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+        }
+        if fn.get("description"):
+            decl["description"] = fn["description"]
+        decls.append(decl)
+    return [{"function_declarations": decls}] if decls else None
+
+
+def _tool_config(choice: Any) -> dict | None:
+    if choice == "required":
+        return {"function_calling_config": {"mode": "ANY"}}
+    if isinstance(choice, dict) and choice.get("type") == "function":
+        name = (choice.get("function") or {}).get("name")
+        if name:
+            return {"function_calling_config": {"mode": "ANY", "allowed_function_names": [name]}}
+    return None
+
+
+def _check_tools(config: dict) -> None:
+    """Refuse every tool that is not a function declaration (no Search grounding,
+    no Maps grounding, no code execution, no URL context). Defence in depth:
+    `_tools` builds function declarations only."""
+    for tool in config.get("tools") or []:
+        bad = set(tool) - _ALLOWED_TOOL_KEYS
+        if bad:
+            raise ValueError(f"vertex: tool type not allowed: {sorted(bad)}")
+
+
+def openai_to_genai(body: dict, defaults: "InferenceDefaults | None" = None) -> tuple[list[dict], dict]:
+    """OpenAI chat-completions body -> (Gemini contents, GenerateContentConfig dict).
+
+    system/developer -> system_instruction; user -> role "user"; assistant ->
+    role "model" (text and function calls); role "tool" -> a function_response
+    part in a user content. Neighbouring contents of one role are merged (the
+    responses to parallel calls must be in one content).
+    """
+    system: list[str] = []
+    contents: list[dict] = []
+    call_names: dict[str, str] = {}
+
+    def add(role: str, parts: list[dict]) -> None:
+        if not parts:
+            return
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": role, "parts": parts})
+
+    for msg in body.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role in ("system", "developer"):
+            text = _content_to_text(msg.get("content"))
+            if text:
+                system.append(text)
+        elif role == "assistant":
+            parts: list[dict] = []
+            text = _content_to_text(msg.get("content"))
+            if text:
+                parts.append({"text": text})
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                name = fn.get("name") or ""
+                if tc.get("id"):
+                    call_names[tc["id"]] = name
+                parts.append({
+                    "function_call": {"name": name, "args": _tool_args(fn.get("arguments"))},
+                    "thought_signature": _signature_of(tc),
+                })
+            add("model", parts)
+        elif role == "tool":
+            name = msg.get("name") or call_names.get(msg.get("tool_call_id") or "", "") or "tool"
+            add("user", [{"function_response": {
+                "name": name,
+                "response": {"result": _content_to_text(msg.get("content")) or "(no content)"},
+            }}])
+        else:
+            add("user", _user_parts(msg.get("content")))
+
+    _thinking, _effort, max_tokens, allow_temp, allow_samp = _resolve_inference(body, defaults)
+    config: dict[str, Any] = {"max_output_tokens": max_tokens}
+    if system:
+        config["system_instruction"] = "\n\n".join(system)
+    if body.get("temperature") is not None and allow_temp:
+        config["temperature"] = float(body["temperature"])
+    if body.get("top_p") is not None and allow_samp:
+        config["top_p"] = float(body["top_p"])
+    stop = body.get("stop")
+    if stop:
+        config["stop_sequences"] = [stop] if isinstance(stop, str) else [str(s) for s in stop][:5]
+    tools = _tools(body)
+    if tools:
+        config["tools"] = tools
+        tool_config = _tool_config(body.get("tool_choice"))
+        if tool_config:
+            config["tool_config"] = tool_config
+    _check_tools(config)
+    return contents, config
+
+
+# ---- response translation -------------------------------------------------------------
+
+# Gemini finishReason -> OpenAI finish_reason. An unknown value maps to "stop"
+# and is logged; the raw value rides on the response as upstream_stop_reason.
+_FINISH_REASON = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "content_filter",
+    "RECITATION": "content_filter",
+    "LANGUAGE": "content_filter",
+    "BLOCKLIST": "content_filter",
+    "PROHIBITED_CONTENT": "content_filter",
+    "SPII": "content_filter",
+    "MODEL_ARMOR": "content_filter",
+    "IMAGE_SAFETY": "content_filter",
+    "IMAGE_PROHIBITED_CONTENT": "content_filter",
+    # No OpenAI equivalent: the model made a call the API could not use.
+    "MALFORMED_FUNCTION_CALL": "stop",
+    "UNEXPECTED_TOOL_CALL": "stop",
+    "TOO_MANY_TOOL_CALLS": "stop",
+    "MISSING_THOUGHT_SIGNATURE": "stop",
+    "MALFORMED_RESPONSE": "stop",
+    "OTHER": "stop",
+}
+_NORMAL_STOP = frozenset({"STOP", "MAX_TOKENS"})
+
+
+def _enum_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(getattr(value, "name", None) or getattr(value, "value", None) or value)
+
+
+def _finish_reason(stop_reason: str | None, has_tool_calls: bool) -> str:
+    if stop_reason and stop_reason.startswith("blocked:"):
+        return "content_filter"
+    finish = _FINISH_REASON.get(stop_reason or "")
+    if finish is None:
+        logger.warning("vertex unknown finishReason=%r mapped to finish_reason=stop", stop_reason)
+        finish = "stop"
+    return "tool_calls" if has_tool_calls and finish == "stop" else finish
+
+
+def _usage(meta: Any) -> dict | None:
+    if meta is None:
+        return None
+
+    def num(name: str) -> int:
+        v = getattr(meta, name, None)
+        return v if isinstance(v, int) and v > 0 else 0
+
+    prompt = num("prompt_token_count") + num("tool_use_prompt_token_count")
+    thoughts = num("thoughts_token_count")
+    completion = num("candidates_token_count") + thoughts
+    cached = min(num("cached_content_token_count"), prompt)
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "prompt_tokens_details": {"cached_tokens": cached},
+        "completion_tokens_details": {"reasoning_tokens": thoughts},
+        "cache_read_input_tokens": cached,
+        "cache_write_input_tokens": 0,
+    }
+
+
+class _Reader:
+    """Folds GenerateContent responses (one, or the chunks of a stream) into
+    OpenAI deltas, and keeps the stop reason, the usage and the response id."""
+
+    def __init__(self) -> None:
+        self.stop_reason: str | None = None
+        self.usage: dict | None = None
+        self.response_id: str | None = None
+        self.tool_calls = 0
+
+    def deltas(self, resp: Any) -> list[dict]:
+        out: list[dict] = []
+        rid = getattr(resp, "response_id", None)
+        if isinstance(rid, str) and rid:
+            self.response_id = rid
+        usage = _usage(getattr(resp, "usage_metadata", None))
+        if usage is not None:
+            self.usage = usage
+        feedback = getattr(resp, "prompt_feedback", None)
+        block = _enum_name(getattr(feedback, "block_reason", None)) if feedback is not None else None
+        if block:
+            self.stop_reason = f"blocked:{block}"
+        for cand in (getattr(resp, "candidates", None) or [])[:1]:
+            content = getattr(cand, "content", None)
+            for part in (getattr(content, "parts", None) or []):
+                fc = getattr(part, "function_call", None)
+                text = getattr(part, "text", None)
+                if fc is not None:
+                    call: dict[str, Any] = {
+                        "index": self.tool_calls,
+                        "id": getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:24]}",
+                        "type": "function",
+                        "function": {
+                            "name": getattr(fc, "name", None) or "",
+                            "arguments": json.dumps(dict(getattr(fc, "args", None) or {})),
+                        },
+                    }
+                    sig = getattr(part, "thought_signature", None)
+                    if isinstance(sig, (bytes, bytearray)) and sig:
+                        call["extra_content"] = {"google": {"thought_signature": base64.b64encode(bytes(sig)).decode()}}
+                    self.tool_calls += 1
+                    out.append({"tool_calls": [call]})
+                elif text:
+                    out.append({"reasoning_content": text} if getattr(part, "thought", None) else {"content": text})
+            finish = _enum_name(getattr(cand, "finish_reason", None))
+            if finish:
+                self.stop_reason = finish
+        return out
+
+    @property
+    def finish_reason(self) -> str:
+        return _finish_reason(self.stop_reason, self.tool_calls > 0)
+
+
+def _log_outcome(model_id: str, public_id: str, reader: _Reader, streamed: bool) -> None:
+    output_tokens = (reader.usage or {}).get("completion_tokens")
+    level = logging.INFO if reader.stop_reason in _NORMAL_STOP and output_tokens else logging.WARNING
+    logger.log(
+        level,
+        "vertex done model_id=%s public_id=%s streamed=%s stop_reason=%s output_tokens=%s",
+        model_id, public_id, streamed, reader.stop_reason, output_tokens,
+    )
+
+
+async def complete(
+    model_id: str, body: dict, tg: Target, public_id: str,
+    defaults: "InferenceDefaults | None" = None,
+) -> dict:
+    """Non-streaming completion as an OpenAI chat.completion object."""
+    contents, config = openai_to_genai(body, defaults)
+    try:
+        resp = await _client(tg).aio.models.generate_content(model=model_id, contents=contents, config=config)
+    except Exception:
+        logger.exception("vertex complete() failed model_id=%s public_id=%s project=%s", model_id, public_id, tg.project)
+        raise
+    reader = _Reader()
+    text: list[str] = []
+    reasoning: list[str] = []
+    tool_calls: list[dict] = []
+    for delta in reader.deltas(resp):
+        if "content" in delta:
+            text.append(delta["content"])
+        elif "reasoning_content" in delta:
+            reasoning.append(delta["reasoning_content"])
+        else:
+            tool_calls.extend({k: v for k, v in tc.items() if k != "index"} for tc in delta["tool_calls"])
+    message: dict[str, Any] = {"role": "assistant", "content": "".join(text)}
+    if reasoning:
+        message["reasoning_content"] = "".join(reasoning)
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+        if not text:
+            message["content"] = None
+    out: dict[str, Any] = {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": public_id,
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": reader.finish_reason,
+            "upstream_stop_reason": reader.stop_reason,
+        }],
+        "usage": reader.usage or _usage(object()),
+    }
+    if reader.response_id:
+        out["upstream_request_id"] = reader.response_id
+    _log_outcome(model_id, public_id, reader, streamed=False)
+    return out
+
+
+def _sse(obj: dict) -> bytes:
+    return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+async def stream(
+    model_id: str, body: dict, tg: Target, public_id: str,
+    defaults: "InferenceDefaults | None" = None,
+    outcome: dict | None = None,
+) -> AsyncIterator[bytes]:
+    """Streaming completion as OpenAI SSE chunks (same contract as bedrock.stream).
+
+    `outcome`, when given, gets "stop_reason" (raw Gemini finishReason),
+    "finish_reason" and "usage" as the stream ends, for the usage ledger. An
+    upstream error is one frame with "error", then the last chunk. When the
+    caller closes this generator early, the SDK stream is closed too, which
+    ends the upstream call."""
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+    created = int(time.time())
+    include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+
+    def base(delta: dict, finish: str | None = None) -> dict:
+        return {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": public_id,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
+
+    reader = _Reader()
+    rid_sent = False
+
+    def stamp(chunk: dict) -> dict:
+        nonlocal rid_sent
+        if reader.response_id and not rid_sent:
+            chunk["upstream_request_id"] = reader.response_id
+            rid_sent = True
+        return chunk
+
+    yield _sse(base({"role": "assistant"}))
+    failed = False
+    upstream = None
+    try:
+        contents, config = openai_to_genai(body, defaults)
+        upstream = await _client(tg).aio.models.generate_content_stream(
+            model=model_id, contents=contents, config=config)
+        async for resp in upstream:
+            for delta in reader.deltas(resp):
+                yield _sse(stamp(base(delta)))
+    except Exception as exc:  # noqa: BLE001 - surface upstream errors into the stream
+        logger.exception("vertex stream() failed model_id=%s public_id=%s project=%s", model_id, public_id, tg.project)
+        failed = True
+        reader.stop_reason = "gateway_error"
+        err = base({}, "stop") | {"error": str(exc)}
+        if reader.response_id:
+            err["upstream_request_id"] = reader.response_id
+        yield _sse(err)
+    finally:
+        aclose = getattr(upstream, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 - closing a finished stream must not raise
+                pass
+
+    finish = "stop" if failed else reader.finish_reason
+    if outcome is not None:
+        outcome.update(stop_reason=reader.stop_reason, finish_reason=finish, usage=reader.usage)
+    if not failed:
+        _log_outcome(model_id, public_id, reader, streamed=True)
+    final = base({}, finish)
+    if reader.stop_reason:
+        final["choices"][0]["upstream_stop_reason"] = reader.stop_reason
+    if reader.response_id:
+        final["upstream_request_id"] = reader.response_id
+    if include_usage and reader.usage is not None:
+        final["usage"] = reader.usage
+    yield _sse(final)
+    yield b"data: [DONE]\n\n"
+
+
+# ---- token count (model panel) --------------------------------------------------------
+
+def count_tokens(entry: "CatalogEntry", messages: list, tg: Target) -> tuple[int, bool]:
+    """(input tokens, calibrated) for the panel. Sync: token_count runs it in a thread.
+
+    Vertex countTokens on the contents and the system instruction of the real
+    call, plus the catalog overhead of the model (`count_fixed` +
+    `count_per_message` x messages). `calibrated` is True when an overhead was
+    added. The overhead uses the number of OpenAI messages, which is never below
+    the number of Gemini contents, so the count is not below the billed count."""
+    contents, config = openai_to_genai({"messages": messages}, entry.inference)
+    count_config = {"system_instruction": config["system_instruction"]} if config.get("system_instruction") else None
+    resp = _client(tg).models.count_tokens(model=entry.upstream_id, contents=contents, config=count_config)
+    total = int(resp.total_tokens)
+    overhead = entry.count_fixed + entry.count_per_message * len(messages)
+    return total + overhead, overhead > 0
+
+
+def _reset_for_tests() -> None:
+    with _clients_lock:
+        _clients.clear()

@@ -61,6 +61,41 @@ OpenAI-compatible providers (real GPT, direct DeepSeek/Zhipu, …) are supported
 too via `openai_compat` catalog entries; the `gpt-5` entry is a disabled
 template.
 
+## Gemini on Vertex AI (GEN-014 section 7.3)
+
+The **`vertex`** backend (`vertex.py`) serves Gemini through the `google-genai` SDK
+(`vertexai=True`, location `global`). Prices, limits and the Gemini 4 choice:
+`.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md`.
+
+| Public id | State | Retention class (`min_class`) |
+|---|---|---|
+| `gemini-3.8-flash` | enabled | delinked |
+| `gemini-3.5-flash-lite` | enabled | delinked |
+| `gemini-4-hydrogen` | disabled until Mike chooses | delinked |
+| `gemini-4-neon` | disabled until Mike chooses | contribute (a Google Frontier Model) |
+
+Settings (environment):
+
+| Variable | Meaning |
+|---|---|
+| `VERTEX_PROJECT_CACHE_ON` | GCP project with provider caching on. Empty = the Gemini models are not listed and answer 404. |
+| `VERTEX_PROJECT_CACHE_OFF` | GCP project with `disableCache: true`. |
+| `VERTEX_PROVIDER_CACHE` | `on` (default) or `off`: selects the project for every call. `off` never falls back to the cache-on project. |
+| `VERTEX_LOCATION` | Default `global`. |
+| `VERTEX_WIF_AUDIENCE`, `VERTEX_SERVICE_ACCOUNT` | Workload Identity Federation: the gateway's AWS role impersonates this service account. Both empty = Application Default Credentials (local development: `gcloud auth application-default login`). |
+
+There is no key file. On ECS the AWS credentials for the federation come from boto3
+(the task role), because google-auth's built-in AWS source reads only EC2 metadata
+or `AWS_ACCESS_KEY_ID`.
+
+The backend sends function-declaration tools only. Google Search grounding, Google
+Maps grounding and every other Google-side tool are never sent. A tool call carries
+Gemini's thought signature as `extra_content.google.thought_signature`; send it back
+with the tool result (without it, the gateway sends Google's placeholder).
+
+Model panel count: Vertex `countTokens`, method `vertex_count_tokens`
+(`vertex_count_tokens_calibrated` for Gemini 4: plus the catalog overhead).
+
 ## Local development
 
 The gateway proxies to Docker Model Runner, so the full API shape runs on a

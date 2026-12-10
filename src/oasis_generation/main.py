@@ -686,12 +686,16 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
         # Gemini on Vertex AI (google-genai; WIF or ADC credentials, no key file).
         try:
             tg = vertex.target(settings)
+            # A pseudonym of the caller for Google's abuse attribution (never the name).
+            safety_id = vertex.safety_identifier(settings, vertex.service_subject(_client_of(request), body))
             if body.get("stream"):
                 outcome = {}
                 return _logged_stream(request, entry, vertex.stream(
                     entry.upstream_id, body, tg, entry.public_id, entry.inference, outcome=outcome,
+                    safety_id=safety_id,
                 ), outcome)
-            payload = await vertex.complete(entry.upstream_id, body, tg, entry.public_id, entry.inference)
+            payload = await vertex.complete(entry.upstream_id, body, tg, entry.public_id, entry.inference,
+                                            safety_id=safety_id)
             return _logged_json(request, entry, payload)
         except HTTPException:
             raise

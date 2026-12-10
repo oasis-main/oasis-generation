@@ -17,6 +17,8 @@ from the provider's billed usage.inputTokens so that the count is not below it:
                                                    (billed: +5, +8, +9)
   hf_tokenizer      gemma-4-12b-* (google/         tokens + 4 per message + 4
                     gemma-4-12b-it)                (chat template overhead)
+  hf_tokenizer      gemma-4-26b-vertex (the same   tokens + 5 per message + 8
+                    tokenizer file)                (billed on Vertex AI: exact)
   tokenizer_approx  nova-micro, nova-2-lite        ceil(o200k x 1.2) + 8 per message
                                                    + 64 (no public tokenizer; o200k
                                                    = nova-micro on English, x1.13 on
@@ -91,6 +93,10 @@ RULES: dict[str, Rule] = {
     "o200k": Rule(METHOD_TIKTOKEN, "o200k", per_message=6, fixed=2),
     "glm-5": Rule(METHOD_HF, "glm-5", per_message=4, fixed=4),
     "gemma-4": Rule(METHOD_HF, "gemma-4", per_message=4, fixed=4),
+    # Gemma 4 26B hosted by Google on Vertex AI (same tokenizer file). Billed
+    # promptTokenCount - text tokens = 13, 23, 33 for 1, 3, 5 messages and 18,
+    # 28 for a system message + 1, + 3 (probe 2026-12-10, 7 of 7 exact).
+    "gemma-4-vertex": Rule(METHOD_HF, "gemma-4", per_message=5, fixed=8),
     "nova": Rule(METHOD_APPROX, "o200k", per_message=8, fixed=64, scale=1.2),
 }
 

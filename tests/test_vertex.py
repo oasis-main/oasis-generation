@@ -21,6 +21,8 @@ from test_browser_stream import auth, body, cap, frames  # noqa: F401
 from test_browser_stream import client as cap_client
 
 FLASH, LITE, HYDROGEN, NEON = "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"
+GEMMA, GEMMA_UPSTREAM = "gemma-4-26b-vertex", "gemma-4-26b-a4b-it-maas"
+SAFETY_KEY = "k" * 40
 ON, OFF = "proj-cache-on", "proj-cache-off"
 TG = vertex.Target(project=ON)
 SIG = b"\x01\x02signature\xff"
@@ -185,7 +187,8 @@ def test_max_tokens_comes_from_the_profile_and_sampling_is_removed_where_google_
     msgs = [{"role": "user", "content": "hi"}]
     lite = catalog.resolve(LITE).inference
     _, config = vertex.openai_to_genai({"messages": msgs, "temperature": 0.5, "top_p": 0.5}, lite)
-    assert config == {"max_output_tokens": lite.profiles["balanced"].max_tokens}
+    assert config == {"max_output_tokens": lite.profiles["balanced"].max_tokens,
+                      "thinking_config": {"thinking_level": "MINIMAL"}}
     _, config = vertex.openai_to_genai({"messages": msgs, "profile": "deep", "max_completion_tokens": 77}, lite)
     assert config["max_output_tokens"] == 77
 
@@ -307,7 +310,7 @@ def test_stream_gives_openai_chunks_usage_and_the_outcome(fake):
     (call,) = fake.calls
     assert call["model"] == FLASH and fake.targets == [TG]
     assert call["contents"] == [{"role": "user", "parts": [{"text": "hi"}]}]
-    assert call["config"] == {"max_output_tokens": 8192}
+    assert call["config"] == {"max_output_tokens": 8192, "thinking_config": {"thinking_level": "MEDIUM"}}
     assert fake.streams[0].closed
 
 
@@ -560,17 +563,23 @@ def test_a_vertex_count_fails_closed(fake):
 
 def test_the_gemini_roster():
     by_id = {e.public_id: e for e in catalog.CATALOG if e.backend == "vertex"}
-    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE}          # Mike, 2026-12-10
-    assert {k for k, e in by_id.items() if not e.enabled} == {HYDROGEN, NEON}   # until Mike chooses
+    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE, HYDROGEN, NEON}   # Mike, 2026-12-10
+    # Gemma on Vertex is an experimental (Pre-GA) endpoint: off until Mike decides.
+    assert {k for k, e in by_id.items() if not e.enabled} == {GEMMA}
+    assert not any("argon" in k or "carbon" in k for k in by_id)                # Mike: not these two
+    assert by_id[GEMMA].upstream_id == GEMMA_UPSTREAM
     for e in by_id.values():
-        assert e.provider == "google" and e.upstream_id == e.public_id
+        assert e.provider == "google" and (e.upstream_id == e.public_id or e.public_id == GEMMA)
         assert e.min_class in ("delinked", "contribute")   # never RC Zero without a Cloud Master Agreement
         assert e.client_tools is False                     # not probed
         assert e.public_id in org_spend.PROVIDER_COST_PER_1M, "a Gemini model needs its own cost row"
         assert e.capabilities()["min_class"] == e.min_class
     # A Google Frontier Model logs every prompt and response: not RC Delinked.
     assert by_id[NEON].min_class == "contribute"
-    assert all(by_id[m].min_class == "delinked" for m in (FLASH, LITE, HYDROGEN))
+    assert all(by_id[m].min_class == "delinked" for m in (FLASH, LITE, HYDROGEN, GEMMA))
+    # The hosted Gemma cannot be taken for an own-runner Gemma.
+    assert "vertex" in GEMMA and all(e.backend != "vertex" for e in catalog.CATALOG
+                                     if e.public_id.startswith("gemma-4-") and e.public_id != GEMMA)
     # Only the Gemini 4 models have a count overhead.
     assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON}
 
@@ -578,6 +587,9 @@ def test_the_gemini_roster():
 def test_gemini_cost_rows():
     assert org_spend.call_cost_usd(FLASH, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(9.15)
     assert org_spend.call_cost_usd(LITE, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(2.83)
+    assert org_spend.call_cost_usd(HYDROGEN, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(9.075)
+    assert org_spend.call_cost_usd(NEON, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(18.15)
+    assert org_spend.call_cost_usd(GEMMA, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(0.765)
 
 
 # ---- routes ---------------------------------------------------------------------------------------
@@ -595,7 +607,15 @@ def test_models_list_shows_the_enabled_gemini_models_with_their_class(vertex_env
     assert data[FLASH]["provider"] == "google" and data[FLASH]["tier"] == "vertex"
     assert data[FLASH]["capabilities"]["min_class"] == "delinked"
     assert data[LITE]["capabilities"]["supports_temperature"] is False
-    assert HYDROGEN not in data and NEON not in data
+    assert data[HYDROGEN]["capabilities"]["min_class"] == "delinked"
+    assert data[NEON]["capabilities"]["min_class"] == "contribute"      # a Google Frontier Model
+    assert GEMMA not in data                                              # disabled (Pre-GA terms)
+    # The effort control shows every thinking level that the model accepts.
+    assert data[FLASH]["capabilities"]["effort_levels"] == ["low", "medium", "high"]
+    assert data[LITE]["capabilities"]["effort_levels"] == ["minimal", "low", "medium", "high"]
+    assert data[NEON]["capabilities"]["effort_levels"] == ["low", "medium", "high", "xhigh"]
+    assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON))
+    assert data[FLASH]["capabilities"]["supports_temperature"] is True
     assert data["claude-opus-5-5"]["capabilities"]["min_class"] is None  # not classified yet (GEN-014 step 1)
 
 
@@ -610,8 +630,12 @@ def test_chat_completions_route(vertex_env, fake):
     assert r.status_code == 200 and r.text.rstrip().endswith("data: [DONE]")
     assert "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks_of(r.content)) == "Hello"
 
-    # A disabled Gemini 4 model stays unknown.
-    assert svc.post("/v1/chat/completions", json={**req, "model": HYDROGEN}).status_code == 404
+    # Gemini 4 Hydrogen is on the roster; the disabled hosted Gemma stays unknown.
+    assert svc.post("/v1/chat/completions", json={**req, "model": HYDROGEN}).status_code == 200
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM"}
+    assert svc.post("/v1/chat/completions", json={**req, "model": GEMMA}).status_code == 404
+    # No VERTEX_SAFETY_ID_KEY: no label at all (fail closed to "no label").
+    assert all("labels" not in c["config"] for c in fake.calls)
 
 
 def test_the_cache_setting_selects_the_project_on_the_route(vertex_env, fake, monkeypatch):
@@ -666,3 +690,165 @@ def test_panel_count_route_uses_the_vertex_count(cap, vertex_env, fake, monkeypa
     fake.count_exc = RuntimeError("quota")
     r = cap_client.post("/v1/chat/panel/count", headers=auth(), json={"models": [FLASH, LITE], "messages": COUNT_MSGS})
     assert r.status_code == 503 and r.json()["error"]["code"] == "token_count_unavailable"
+
+
+# ---- thinking level by profile (Mike, 2026-12-10) -------------------------------------------
+
+def _level(model, **req):
+    _, config = vertex.openai_to_genai({"messages": [{"role": "user", "content": "hi"}], **req},
+                                       catalog.resolve(model).inference)
+    types.GenerateContentConfig(**config)   # the SDK accepts the shape
+    assert "thinking_budget" not in json.dumps(config)   # Gemini 2.5 only; Gemini 4 answers 400
+    return (config.get("thinking_config") or {}).get("thinking_level")
+
+
+@pytest.mark.parametrize("model,fast,balanced,deep", [
+    (FLASH, "LOW", "MEDIUM", "HIGH"),
+    (LITE, "MINIMAL", "MINIMAL", "HIGH"),
+    (HYDROGEN, "LOW", "MEDIUM", "HIGH"),
+    (NEON, "LOW", "MEDIUM", "HIGH"),
+])
+def test_the_profile_sets_the_thinking_level(model, fast, balanced, deep):
+    assert _level(model, profile="fast") == fast
+    assert _level(model, profile="balanced") == balanced
+    assert _level(model) == balanced                       # the default profile
+    assert _level(model, profile="no-such-profile") == balanced
+    assert _level(model, profile="deep") == deep
+
+
+@pytest.mark.parametrize("model,effort,expected", [
+    # An explicit effort wins over the profile.
+    (FLASH, "high", "HIGH"), (FLASH, "low", "LOW"),
+    # A level that the model does not accept moves to the nearest accepted level
+    # (Google answers HTTP 400 for the level itself; live probe 2026-12-10).
+    (FLASH, "minimal", "LOW"), (FLASH, "none", "LOW"), (FLASH, "xhigh", "HIGH"), (FLASH, "max", "HIGH"),
+    (LITE, "minimal", "MINIMAL"), (LITE, "low", "LOW"), (LITE, "max", "HIGH"),
+    (HYDROGEN, "minimal", "LOW"), (HYDROGEN, "xhigh", "XHIGH"), (HYDROGEN, "max", "XHIGH"),
+    (NEON, "xhigh", "XHIGH"), (NEON, "medium", "MEDIUM"),
+])
+def test_an_explicit_effort_sets_the_level_inside_what_the_model_accepts(model, effort, expected):
+    assert _level(model, profile="fast", reasoning_effort=effort) == expected
+    assert _level(model, output_config={"effort": effort}) == expected
+    assert _level(model, reasoning_effort=effort.upper()) == expected
+
+
+def test_an_unknown_effort_falls_back_to_the_profile_and_gemma_gets_no_level():
+    assert _level(FLASH, profile="deep", reasoning_effort="extreme") == "HIGH"
+    gemma = entry(GEMMA).inference
+    for req in ({}, {"reasoning_effort": "high"}):
+        _, config = vertex.openai_to_genai({"messages": [{"role": "user", "content": "hi"}], **req}, gemma)
+        assert "thinking_config" not in config
+    _, config = vertex.openai_to_genai({"messages": [{"role": "user", "content": "hi"}]}, None)
+    assert "thinking_config" not in config
+
+
+def test_every_level_in_the_catalog_is_a_level_google_knows():
+    for e in catalog.CATALOG:
+        if e.backend != "vertex" or not e.inference:
+            continue
+        levels = e.inference.thinking_levels
+        assert set(levels) <= set(vertex._LEVEL_ORDER), e.public_id
+        assert list(levels) == sorted(levels, key=vertex._LEVEL_ORDER.index)   # lowest first
+        for prof in e.inference.profiles.values():
+            assert not levels or prof.effort in levels, f"{e.public_id}: profile level not accepted by the model"
+    # Gemini 4 does not accept MINIMAL; only Gemini 4 has XHIGH.
+    assert "minimal" not in catalog.resolve(HYDROGEN).inference.thinking_levels
+    assert "xhigh" not in catalog.resolve(FLASH).inference.thinking_levels
+
+
+# ---- safety identifier (Mike, 2026-12-10) -----------------------------------------------------
+
+def _settings(key=SAFETY_KEY):
+    return Settings(vertex_safety_id_key=key)
+
+
+def test_the_safety_identifier_is_a_stable_keyed_hash_in_the_label_format():
+    import re
+    uid = "Edf5uvuZxoXwEk9NO8oktwqHLus1"
+    sid = vertex.safety_identifier(_settings(), uid)
+    assert re.fullmatch(r"[a-z0-9_-]{1,63}", sid) and len(sid) == 32      # Google's label rule
+    assert sid == vertex.safety_identifier(_settings(), uid)               # stable for one user
+    assert sid != vertex.safety_identifier(_settings(), uid + "x")         # one value for each user
+    assert sid != vertex.safety_identifier(_settings("z" * 40), uid)       # the key decides the value
+    # Not the uid, not a part of it, and not a plain hash that Google can test a guess against.
+    import hashlib
+    assert uid.lower() not in sid and sid not in hashlib.sha256(uid.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("key", ["", "   ", "short-key", "k" * 31])
+def test_no_key_or_a_short_key_sends_no_label(key):
+    assert vertex.safety_identifier(_settings(key), "some-uid") is None
+
+
+def test_no_subject_sends_no_label():
+    assert vertex.safety_identifier(_settings(), None) is None
+    assert vertex.safety_identifier(_settings(), "") is None
+
+
+def test_the_label_goes_out_and_a_field_of_the_body_is_never_copied():
+    req = {"messages": [{"role": "user", "content": "hi"}], "safety_identifier": "mike@example.com",
+           "user": "raw-uid-1", "labels": {"safety_identifier": "raw-uid-2"}}
+    _, config = vertex.openai_to_genai(req, catalog.resolve(FLASH).inference)
+    assert "labels" not in config
+    _, config = vertex.openai_to_genai(req, catalog.resolve(FLASH).inference, safety_id="abc123")
+    assert config["labels"] == {"safety_identifier": "abc123"}
+    types.GenerateContentConfig(**config)
+    assert "example.com" not in json.dumps(config) and "raw-uid" not in json.dumps(config)
+
+
+def test_a_service_client_gets_one_pseudonym_for_each_end_user_it_names():
+    assert vertex.service_subject("nimbus", {}) == "svc:nimbus"
+    assert vertex.service_subject("nimbus", {"user": " tg-42 "}) == "svc:nimbus:tg-42"
+    assert vertex.service_subject("nimbus", {"safety_identifier": "a", "user": "b"}) == "svc:nimbus:a"
+    assert vertex.service_subject("nimbus", {"user": 7}) == "svc:nimbus"
+
+
+@pytest.fixture
+def safety_env(monkeypatch, vertex_env):
+    monkeypatch.setenv("VERTEX_SAFETY_ID_KEY", SAFETY_KEY)
+    get_settings.cache_clear()
+
+
+def test_the_service_route_sends_the_label_and_never_the_raw_value(safety_env, fake):
+    req = {"model": FLASH, "messages": [{"role": "user", "content": "hi"}], "user": "mike@example.com"}
+    assert svc.post("/v1/chat/completions", json=req).status_code == 200
+    assert svc.post("/v1/chat/completions", json={**req, "stream": True}).status_code == 200
+    labels = [c["config"]["labels"] for c in fake.calls]
+    assert len(labels) == 2 and labels[0] == labels[1] and list(labels[0]) == ["safety_identifier"]
+    assert "example.com" not in json.dumps([c["config"] for c in fake.calls])
+    other = svc.post("/v1/chat/completions", json={**req, "user": "pat@example.com"})
+    assert other.status_code == 200 and fake.calls[-1]["config"]["labels"] != labels[0]
+
+
+def test_the_browser_stream_sends_the_label_of_the_token_user(cap, safety_env, fake):  # noqa: F811
+    r = cap_client.post("/v1/chat/stream", json=body(FLASH), headers=auth())
+    assert r.status_code == 200, r.text
+    (ev,) = cap[1].events
+    sid = fake.calls[-1]["config"]["labels"]["safety_identifier"]
+    assert sid == vertex.safety_identifier(get_settings(), ev["sub"]) and ev["sub"].lower() not in sid
+
+
+def test_the_browser_stream_sends_no_label_without_the_key(cap, vertex_env, fake):  # noqa: F811
+    assert cap_client.post("/v1/chat/stream", json=body(FLASH), headers=auth()).status_code == 200
+    assert "labels" not in fake.calls[-1]["config"]
+
+
+# ---- Gemma 4 26B hosted by Google ---------------------------------------------------------------
+
+def test_the_hosted_gemma_counts_with_the_local_tokenizer_and_not_with_vertex(fake, monkeypatch):
+    e = entry(GEMMA)
+    assert not token_count.has_real_count(e) and e.local_tokenizer == "gemma-4-vertex"
+    # Text tokens faked as 1 for each word: the rule adds 5 for each message and 8.
+    monkeypatch.setattr(token_count.local_tokens, "_load", lambda name: (lambda text: len(text.split())))
+    msgs = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Say A"}]
+    c = token_count.count_one(e, msgs, "us-east-1", vertex_target=TG)
+    assert (c.input_tokens, c.method) == (4 + 2 * 5 + 8, "hf_tokenizer")
+    assert fake.count_calls == []      # Vertex countTokens answers 404 for this model
+
+
+def test_the_hosted_gemma_rule_matches_the_billed_counts_of_the_probe():
+    # Probe 2026-12-10: billed promptTokenCount - text tokens for 1, 3, 5 messages
+    # and for a system message + 1, + 3 messages.
+    rule = token_count.local_tokens.RULES["gemma-4-vertex"]
+    for messages, overhead in ((1, 13), (3, 23), (5, 33), (2, 18), (4, 28)):
+        assert rule.per_message * messages + rule.fixed == overhead

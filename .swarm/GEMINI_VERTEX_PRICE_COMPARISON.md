@@ -136,3 +136,68 @@ Vertex `countTokens` has no charge. Billed = `usageMetadata.promptTokenCount` of
 The gateway uses `count_fixed=29` and `count_per_message=5` for Hydrogen and Neon (method `vertex_count_tokens_calibrated`). Through the new code path, the count was equal to the billed count in 7 of 7 live calls.
 
 Limit of this calibration: text messages only, no tools. With a function declaration, countTokens gave 21 where Google billed 35 (`gemini-3.8-flash`) and 98 (`gemini-4-hydrogen`). The model panel sends no tools, so the panel count stays exact.
+
+## 8. Decisions and measurements of 2026-12-10 (second change)
+
+Mike decided (2026-12-10): enable `gemini-4-hydrogen` (RC Delinked) and `gemini-4-neon` (RC Contribute, a Google Frontier Model). Do not add `gemini-4-argon` or `gemini-4-carbon`. Send `safety_identifier`. Add Gemma 4 26B on Vertex. Set the thinking level by profile.
+
+### 8.1 Thinking level
+
+Source: `https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking` (read 2026-12-10). Gemini 3 and Gemini 4 use `thinking_level`. `thinking_budget` is for Gemini 2.5 only; Gemini 4 answers HTTP 400 for it.
+
+| Model | Accepted levels (documentation + live probe) | Google default | fast / balanced / deep |
+|---|---|---|---|
+| `gemini-3.8-flash` | LOW, MEDIUM, HIGH | MEDIUM | LOW / MEDIUM / HIGH |
+| `gemini-3.5-flash-lite` | MINIMAL, LOW, MEDIUM, HIGH | MINIMAL | MINIMAL / MINIMAL / HIGH |
+| `gemini-4-hydrogen` | LOW, MEDIUM, HIGH, XHIGH | HIGH | LOW / MEDIUM / HIGH |
+| `gemini-4-neon` | LOW, MEDIUM, HIGH, XHIGH | HIGH | LOW / MEDIUM / HIGH |
+
+Output tokens (answer + thinking) for the prompt "Reply with exactly these two words and nothing else: vertex ok", 3 calls for each profile, through the gateway code:
+
+| Model | fast | balanced | deep |
+|---|---|---|---|
+| `gemini-3.8-flash` | 2, 2, 2 | 100, 115, 95 | 139, 127, 96 |
+| `gemini-3.5-flash-lite` | 2, 2, 2 | 2, 2, 2 | 125, 133, 136 |
+| `gemini-4-hydrogen` | 24, 69, 33 | 46, 84, 39 | 29, 35, 37 |
+| `gemini-4-neon` | 45, 32, 40 | 97, 39, 52 | 98, 85, 100 |
+| `gemma-4-26b-vertex` | 3, 3, 3 | 3, 3, 3 | 3, 3, 3 |
+
+On this short prompt the Gemini 4 thinking amount changes more from call to call than from level to level.
+
+### 8.2 Count against billed input tokens (same text for each model)
+
+| Model | Method | 1 message | system + 3 messages | 5 messages, long text with "café" |
+|---|---|---|---|---|
+| `gemini-3.8-flash` | `vertex_count_tokens` | 12 = 12 | 14 = 14 | 385 = 385 |
+| `gemini-3.5-flash-lite` | `vertex_count_tokens` | 12 = 12 | 14 = 14 | 385 = 385 |
+| `gemini-4-hydrogen` | `vertex_count_tokens_calibrated` | 46 = 46 | 63 = 63 | count 439, billed 427 |
+| `gemini-4-neon` | `vertex_count_tokens_calibrated` | 46 = 46 | 63 = 63 | count 439, billed 427 |
+| `gemma-4-26b-vertex` | `hf_tokenizer` | 25 = 25 | 42 = 42 | 418 = 418 |
+
+Gemini 4, 9 text types in 1 message (count minus billed): prose 0, code 0, JSON 0, numbers 0, whitespace 0, 1 sentence with "café" +1, the same sentence 12 times +12, Japanese +6 (4.8%), accents and emoji +4 (2.1%). The count was never below the billed count. `gemini-3.8-flash` was exact on all 9.
+
+### 8.3 Gemma 4 26B on Vertex (`gemma-4-26b-a4b-it-maas`)
+
+Pages read 2026-12-10:
+
+- `https://docs.cloud.google.com/gemini/platform/models/maas/google` (model, location `global` only).
+- `https://docs.cloud.google.com/gemini/platform/models/maas/use-open-models` (data statement, implicit caching in Preview).
+- `https://docs.cloud.google.com/gemini/platform/resources/locations` (launch stage: "Gemma 4 26B A4B IT experimental").
+- `https://gemma.ai/resources/terms/` and `https://gemma.ai/resources/apache-2/` (Gemma 4 licence = Apache License 2.0; the Gemma Terms of Use are for older Gemma models).
+- `https://cloud.google.com/terms/service-terms` (last modified 2026-12-07), General Service Terms section 5 "Pre-GA Offerings Terms".
+- `https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring`.
+
+Findings:
+
+- Licence of the weights: Apache 2.0. It does not block resale or API use.
+- The endpoint is experimental. Pre-GA terms: "as is", no SLA, Google can change or stop it with no notice, no data processing terms, and "Customer should not use Pre-GA Offerings to process personal data".
+- The open-models page says that Google does not share prompts and responses with third parties and processes customer data only as instructed. It does not say that the Pre-GA rule is lifted for this model.
+- Abuse monitoring: Gemma is a Google model that is not a Frontier Model, so the standard rule applies (a flagged prompt can be logged for up to 90 days) -> RC Delinked.
+- Vertex `countTokens` answers 404. Billed input = Gemma 4 tokenizer tokens + 5 for each message + 8 (10 of 10 shapes exact).
+- The model call works on the cache-on project and on the cache-off project. Implicit caching for open models is a Preview feature that is on by default; its state on the cache-off project is not checked (CHECK).
+
+Result: the catalog entry `gemma-4-26b-vertex` exists and is DISABLED because of the Pre-GA personal-data rule. Mike decides.
+
+### 8.4 Safety identifier
+
+Source: the abuse-monitoring page, section "Pass an end-user safety identifier in API calls". The value goes in `labels.safety_identifier`: 1 to 63 characters of `[a-z0-9_-]`, no personal data. The gateway sends the first 32 hex characters of HMAC-SHA256(`VERTEX_SAFETY_ID_KEY`, user id). Google notes that a label key with more than 1,000 different values can be left out of cost reports; abuse attribution is not affected.

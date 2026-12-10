@@ -80,8 +80,9 @@ Retention class: one rule for all Google models, on the online terms (no Cloud M
 Agreement). Google keeps content for abuse checks (standard models: a flagged prompt,
 up to 90 days; Frontier Models: every prompt and response, up to 30 days), and Google
 staff can assess a flagged prompt for both groups. GEN-014 section 7.3 puts that in RC
-Delinked. A strict reading (staff review = RC Contribute) moves all Gemini models
-together; see `.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md` section 9.
+Delinked, and Mike decided on 2026-12-10 that all Gemini models are RC Delinked
+(the other option, RC Contribute for all, is in
+`.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md` section 9).
 
 Thinking level (`reasoning_effort`). The user sets it; with no field, the profile of the
 model sets it (thinking tokens are billed as output). `thinking_budget` is never sent.

@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 import anyio
 import httpx
 
-from . import bedrock, mantle
+from . import bedrock, mantle, vertex
 from .capability import (AUD_GEN, AuthState, JwksCache, http_fetch_jwks, peek_kid, verify)
 from .catalog import CatalogEntry
 from .config import Settings
@@ -49,13 +49,14 @@ logger = logging.getLogger(__name__)
 # Tests swap this for an httpx.MockTransport; production leaves it None.
 _upstream_transport: httpx.AsyncBaseTransport | None = None
 
-STREAM_BACKENDS = ("bedrock", "bedrock_mantle", "runner", "openai_compat")
+STREAM_BACKENDS = ("bedrock", "bedrock_mantle", "runner", "openai_compat", "vertex")
 # public catalog backend -> (usage-event backend, served_by)
 _BACKEND_LABELS = {
     "bedrock": ("bedrock", "bedrock"),
     "bedrock_mantle": ("bedrock_mantle", "bedrock"),
     "runner": ("runner", "own"),
     "openai_compat": ("openai_compat", "own"),
+    "vertex": ("vertex", "vertex"),
 }
 MAX_CLIENT_REQUEST_ID = 128
 TOOL_OUTPUT_CAP = 16_000
@@ -398,6 +399,12 @@ def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings) -> Asyn
     if entry.backend == "bedrock_mantle":
         return _chunks_from_sse(mantle.stream(
             entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference))
+    if entry.backend == "vertex":
+        try:
+            tg = vertex.target(settings)
+        except vertex.VertexNotConfigured:
+            return _fail(UpstreamError(f"{entry.public_id}: provider not configured on the gateway"))
+        return _chunks_from_sse(vertex.stream(entry.upstream_id, body, tg, entry.public_id, entry.inference))
     up = {**body, "model": entry.upstream_id}
     if entry.backend == "openai_compat":
         import os

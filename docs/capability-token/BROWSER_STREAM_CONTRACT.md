@@ -11,7 +11,7 @@ Response: `200 text/event-stream`. Each frame is `event: <type>` + `data: <json>
 
 | event | data (besides seq, request_id) | notes |
 |---|---|---|
-| `start` | `model`, `served_by` (`own`/`bedrock`/`byok`) | first frame |
+| `start` | `model`, `served_by` (`own`/`bedrock`/`vertex`/`byok`) | first frame |
 | `text` | `delta` (string) | append to the current text block |
 | `thinking` | `delta` (string), `redacted` (bool) | UI shows collapsed; `redacted=true` has empty delta |
 | `tool_call` | `id`, `name`, `arguments` (JSON string, may arrive in several frames with `partial=true`) | |

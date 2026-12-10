@@ -567,10 +567,13 @@ def test_foundation_id_and_estimate():
     assert token_count.estimate_tokens(msgs) == -(-(-(-chars // 4)) * 5 // 4) + 1000
 
 
-def test_real_count_models_are_claude_on_bedrock_only():
-    real = sorted(e.public_id for e in catalog.CATALOG if token_count.has_real_count(e))
-    assert real and all(e.startswith("claude-") for e in real)
-    assert all(catalog.resolve(m).backend == "bedrock" for m in real)
+def test_real_count_models_are_claude_on_bedrock_and_gemini_on_vertex():
+    real = [e for e in catalog.CATALOG if token_count.has_real_count(e)]
+    claude = [e for e in real if e.backend == "bedrock"]
+    assert claude and all(e.public_id.startswith("claude-") for e in claude)
+    # Gemini on Vertex AI has its own count route (tests/test_vertex.py).
+    assert {e.backend for e in real} == {"bedrock", "vertex"}
+    assert all(e.public_id.startswith("gemini-") for e in real if e.backend == "vertex")
 
 
 def test_the_anthropic_route_takes_text_only():

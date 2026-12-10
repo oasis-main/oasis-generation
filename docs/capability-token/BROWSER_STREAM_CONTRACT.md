@@ -7,6 +7,8 @@ Auth: `Authorization: Bearer <capability token>` (contract v1).
 Same origin: the UI is served at `ai.<env>.cloud.oasis-x.io/interface` and calls the API on the same host, so the browser needs no CORS. The server sends no `Access-Control-Allow-*` headers and refuses a request whose `Origin` is present and is not that host (403 `cross_origin`).
 Token storage: the UI keeps the token in memory only. Never `localStorage`, `sessionStorage` or a cookie readable by script. A page reload fetches a fresh token from oasis-auth.
 Request JSON: `{"model": "<public id>", "messages": [{"role","content"}], "tools": [..optional..], "client_request_id": "<uuid>"}`.
+
+Optional field `"reasoning_effort": "<level>"` (added 2026-12-10): the thinking level that the user set. The accepted values of a model are `capabilities.effort_levels` on `GET /v1/models` (when `capabilities.supports_effort` is true). Absent or `null`: the profile default of the model. A value that the model does not accept: 400 `unsupported_reasoning_effort` (the message lists the accepted values), before the upstream call; nothing is billed.
 Response: `200 text/event-stream`. Each frame is `event: <type>` + `data: <json>` + blank line. Every data object has `seq` (int from 0) and `request_id`.
 
 | event | data (besides seq, request_id) | notes |
@@ -107,6 +109,8 @@ Provider: each catalog entry names the lab that made the model (`provider`, for 
 `GET /v1/models` shows it at the top level and in `capabilities`. `served_by` is the host.
 
 Request JSON: `{"models": ["<id>", ..], "messages": [..], "client_request_id": "<uuid>"}`. No `tools`.
+
+Optional field `reasoning_effort` (added 2026-12-10): one string (the same level for every model; every model must accept it) or an object `{"<model id>": "<level>"}` for some of the models (a key that is not a panel model: 400 `bad_request`). A value that a model does not accept: 400 `unsupported_reasoning_effort`, before the panel token is marked used. The count route ignores the field.
 
 Response: one `text/event-stream`. Frames:
 

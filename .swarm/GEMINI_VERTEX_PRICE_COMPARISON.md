@@ -201,3 +201,67 @@ Result: the catalog entry `gemma-4-26b-vertex` exists and is DISABLED because of
 ### 8.4 Safety identifier
 
 Source: the abuse-monitoring page, section "Pass an end-user safety identifier in API calls". The value goes in `labels.safety_identifier`: 1 to 63 characters of `[a-z0-9_-]`, no personal data. The gateway sends the first 32 hex characters of HMAC-SHA256(`VERTEX_SAFETY_ID_KEY`, user id). Google notes that a label key with more than 1,000 different values can be left out of cost reports; abuse attribution is not affected.
+
+## 9. Corrections of 2026-12-10 (third change)
+
+Mike corrected three decisions of section 8. This section replaces the matching text of sections 5 and 8.
+
+### 9.1 Roster
+
+Enabled: `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`. Not added: `gemini-4-argon`. Disabled: `gemma-4-26b-vertex` (section 8.3).
+
+`gemini-4-carbon`, live probe 2026-12-10:
+
+- Google accepts LOW, MEDIUM and HIGH. Google answers HTTP 400 for MINIMAL and for XHIGH ("Thinking level is unsupported").
+- Output tokens (answer + thinking), 3 calls: fast (LOW) 6, 6, 6; balanced (MEDIUM) 93, 97, 91; deep (HIGH) 175, 161, 165.
+- Count: billed = countTokens + 26 + 5 for each content. 1 message 43 = 43; system + 3 messages 60 = 60; 5 messages with "café": count 436, billed 427. Code, JSON, text with accents: equal. ASCII prose (8 sentences) and Japanese: count 5 above billed. The count was never below the billed count.
+- The model answers on the cache-on project and on the cache-off project.
+- Cost row: 4.00 input / 20.00 output / 0.20 cache read (USD for 1M tokens). The Google page gives no cache write price; the row uses 5.00 (1.25 x input, as the other Gemini 4 rows). Implicit caching has no write charge.
+
+### 9.2 Retention class: one rule for all Google models
+
+Mike (2026-12-10): a Frontier Model goes in the lowest class that the terms permit. Contract: online terms, no Cloud Master Agreement.
+
+Terms read on 2026-12-10:
+
+| Source | What the term says (paraphrase) |
+|---|---|
+| `https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring`, standard models | Automated classifiers check prompts. Google logs a flagged prompt for up to 90 days. Authorized Google employees can assess a flagged prompt. A customer with a Cloud Master Agreement (or the approved exception) has no prompt logging. |
+| The same page, Google Frontier Models (Service Specific Terms section 34) | Google logs every prompt and response for up to 30 days, inside the customer's environment, for automated abuse checks. Section 34 gives Google no right to human review. Human review of a flagged prompt applies only to a customer on the online terms, under the Google Cloud Terms of Service section 4.3 (the clause of the standard models). No training use. |
+| `https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html` | Mode `default`: AWS can keep content for safety and abuse prevention; the provider does not get it. Mode `aws_review`: content is kept for automated or human review by AWS; necessary for the Fable 5 family (kept up to 30 days, AWS can review any request). |
+
+Finding: the GEN-014 definitions do not decide the Google case. Section 3 of GEN-014 writes the classes in Bedrock words. On Bedrock, the line between `default` (RC Delinked) and `aws_review` (RC Contribute) is human review by the host. Google staff review of a flagged prompt applies to the standard models and to the Frontier Models in the same way. The only difference of a Frontier Model is the size of the automated log (all content for 30 days, not only flagged prompts for 90 days).
+
+Two readings give a consistent result:
+
+- Reading A (GEN-014 section 7.3 as written): the standard Gemini models are in RC Delinked with staff review of flagged prompts. The same rule puts the Frontier Models in RC Delinked.
+- Reading B (the Bedrock line, strict): staff review by the host = RC Contribute, as for Fable. Then all five Gemini models are RC Contribute, not only the Frontier Models.
+
+The catalog uses reading A, because GEN-014 section 7.3 is a decision that Mike made and reading A gives the lowest class. Reading "standard = Delinked, Frontier = Contribute" has no support in the terms: the human review term is the same clause for the two groups.
+
+| Model | Class now (online terms) | Class with a Cloud Master Agreement |
+|---|---|---|
+| `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen` | RC Delinked | RC Zero (no prompt logging) |
+| `gemini-4-neon`, `gemini-4-carbon` | RC Delinked | RC Delinked (the 30-day log stays; no human review) |
+| `gemma-4-26b-vertex` (disabled) | RC Delinked | RC Zero by the standard rule; the Pre-GA terms must be checked again |
+
+Difference to tell users of RC Delinked: for Neon and Carbon, Google keeps every prompt and response for up to 30 days. For the other models, Google keeps only flagged prompts.
+
+Not read: the text of Service Specific Terms section 34 itself. The page `https://cloud.google.com/terms/service-terms` did not give that part to the reader tool. The abuse-monitoring page is the source of the section 34 statements.
+
+### 9.3 Thinking level that the user sets
+
+Field: `reasoning_effort` (the field that `/v1/chat/completions` already reads; not specific to Gemini).
+
+- `POST /v1/chat/stream`: a string. `POST /v1/chat/panel`: a string for all models, or an object model id -> level.
+- With no field: the profile default of the model (section 8.1).
+- Check: the value must be in `capabilities.effort_levels` of the model on `GET /v1/models`. If not: HTTP 400 `unsupported_reasoning_effort`, before the upstream call and before the panel token is used.
+- `/v1/chat/completions` (bots, OpenAI clients) keeps the old behaviour: the nearest accepted level, no error.
+
+State of the other backends:
+
+| Backend | Mapping of `reasoning_effort` | Missing |
+|---|---|---|
+| `bedrock` (Claude) | Present: `output_config.effort` (adaptive thinking). The browser routes now send the field. | The catalog has no list of the levels each Claude model accepts. `effort_levels` shows only the 3 profile values (for example low, high, xhigh), so `medium` and `max` are refused on the browser routes. |
+| `bedrock_mantle` (GPT) | Present: Responses `reasoning.effort`. The browser routes now send the field. | The same: only low, medium, high are listed; `none` and `xhigh` are not. |
+| runner, `openai_compat` | None. The field is refused (HTTP 400) on the browser routes because `supports_effort` is false. | A mapping for each engine. |

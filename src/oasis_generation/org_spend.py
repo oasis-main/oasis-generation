@@ -86,6 +86,9 @@ PROVIDER_COST_PER_1M.update({
     "gemini-3.5-flash-lite": _row(0.30, 2.50, 0.30, 0.03),
     "gemini-4-hydrogen": _row(1.50, 7.50, 1.875, 0.075),
     "gemini-4-neon": _row(3.00, 15.00, 3.75, 0.15),
+    # Cache write: no price on the Google page (2026-12-10); 1.25 x input like
+    # the other Gemini 4 rows. Implicit caching has no write charge.
+    "gemini-4-carbon": _row(4.00, 20.00, 5.00, 0.20),
     # Gemma 4 26B hosted by Google (gemma-4-26b-a4b-it-maas): implicit cache
     # read at 10% of input, no write charge.
     "gemma-4-26b-vertex": _row(0.15, 0.60, 0.15, 0.015),

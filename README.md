@@ -72,14 +72,33 @@ The **`vertex`** backend (`vertex.py`) serves Gemini through the `google-genai` 
 | `gemini-3.8-flash` | enabled | delinked | LOW / MEDIUM / HIGH |
 | `gemini-3.5-flash-lite` | enabled | delinked | MINIMAL / MINIMAL / HIGH |
 | `gemini-4-hydrogen` | enabled | delinked | LOW / MEDIUM / HIGH |
-| `gemini-4-neon` | enabled | contribute (a Google Frontier Model) | LOW / MEDIUM / HIGH |
+| `gemini-4-neon` | enabled | delinked (a Google Frontier Model) | LOW / MEDIUM / HIGH |
+| `gemini-4-carbon` | enabled | delinked (a Google Frontier Model) | LOW / MEDIUM / HIGH |
 | `gemma-4-26b-vertex` | disabled (experimental endpoint, Pre-GA terms) | delinked | none |
 
-The profile sets the Gemini `thinking_level` (thinking tokens are billed as output).
-An explicit `reasoning_effort` wins; a level that the model does not accept goes to
-the nearest accepted level (`minimal` on Gemini 4 becomes LOW, `xhigh` on Gemini 3.x
-becomes HIGH). `thinking_budget` is never sent. `gemma-4-26b-vertex` is Gemma 4 26B
-hosted by Google (`gemma-4-26b-a4b-it-maas`), not the own-runner Gemma.
+Retention class: one rule for all Google models, on the online terms (no Cloud Master
+Agreement). Google keeps content for abuse checks (standard models: a flagged prompt,
+up to 90 days; Frontier Models: every prompt and response, up to 30 days), and Google
+staff can assess a flagged prompt for both groups. GEN-014 section 7.3 puts that in RC
+Delinked. A strict reading (staff review = RC Contribute) moves all Gemini models
+together; see `.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md` section 9.
+
+Thinking level (`reasoning_effort`). The user sets it; with no field, the profile of the
+model sets it (thinking tokens are billed as output). `thinking_budget` is never sent.
+
+| Route | Field | A value the model does not accept |
+|---|---|---|
+| `POST /v1/chat/stream` | `"reasoning_effort": "low"` | HTTP 400 `unsupported_reasoning_effort`; the message lists the accepted values |
+| `POST /v1/chat/panel` | one string for all models, or `{"<model id>": "<level>"}` for some models | the same, before the panel token is used |
+| `POST /v1/chat/completions` | `reasoning_effort`, else `output_config.effort`, else `profile` | moved to the nearest accepted level (`max` on Carbon becomes HIGH) |
+
+The accepted values of each model are `capabilities.effort_levels` on `GET /v1/models`
+(shown when `capabilities.supports_effort` is true). The browser routes accept exactly
+that list for every backend. For Gemini the list is every level Google accepts. For
+Claude on Bedrock and GPT on Bedrock Mantle the list is the three profile values of the
+catalog; the mapping to the provider is the same as on `/v1/chat/completions`.
+`gemma-4-26b-vertex` is Gemma 4 26B hosted by Google (`gemma-4-26b-a4b-it-maas`), not
+the own-runner Gemma.
 
 Settings (environment):
 

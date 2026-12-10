@@ -199,6 +199,18 @@ class CatalogEntry(BaseModel):
     min_class: RetentionClass | None = None
     notes: str = ""
 
+    def effort_error(self, value) -> str | None:
+        """Check a reasoning_effort that a user set (browser chat and panel
+        routes). None = accepted. Else the reason. The accepted values are the
+        `effort_levels` of capabilities(), which /v1/models gives to the
+        interface; a model with no effort control accepts no value."""
+        levels = self.capabilities()["effort_levels"] if self.capabilities()["supports_effort"] else []
+        if not levels:
+            return f"{self.public_id} has no reasoning_effort control"
+        if not isinstance(value, str) or value not in levels:
+            return f"reasoning_effort for {self.public_id} must be one of {levels}"
+        return None
+
     def capabilities(self) -> dict:
         """Per-model capability descriptor surfaced on /v1/models (design §7.7).
 
@@ -704,18 +716,33 @@ CATALOG: list[CatalogEntry] = [
     ),
     # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
     # Roster (Mike, 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,
-    # gemini-4-hydrogen, gemini-4-neon. Not gemini-4-argon (deprecated) and not
-    # gemini-4-carbon. Prices: .swarm/GEMINI_VERTEX_PRICE_COMPARISON.md.
+    # gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon. Not gemini-4-argon
+    # (deprecated). Prices: .swarm/GEMINI_VERTEX_PRICE_COMPARISON.md.
     # Live on dev through Workload Identity Federation since 2026-12-10.
     #
-    # Class: Google has no Cloud Master Agreement with us, so Google can log a
-    # flagged prompt for up to 90 days (standard models) -> RC Delinked. The
-    # "Google Frontier Models" (Gemini 4 Neon, Gemini 4 Carbon) log every prompt
-    # and response for up to 30 days, with human review of flagged prompts for a
-    # customer on the online terms -> RC Contribute (Mike, 2026-12-10).
+    # Class: ONE rule for all Google models (Mike, 2026-12-10: each model goes
+    # in the lowest class its terms permit). Contract today: online terms, no
+    # Cloud Master Agreement. Google abuse-monitoring page, read 2026-12-10:
+    #   - standard models: Google logs a FLAGGED prompt for up to 90 days;
+    #   - Google Frontier Models (Gemini 4 Neon, Gemini 4 Carbon): Google logs
+    #     EVERY prompt and response for up to 30 days, automated processing;
+    #   - for both groups, authorized Google staff can assess a flagged prompt
+    #     (Google Cloud Terms of Service section 4.3). The Frontier terms add
+    #     no human review of their own.
+    # No content goes to a third party and none is used for training. GEN-014
+    # section 7.3 puts standard Gemini in RC Delinked with that staff review of
+    # flagged prompts. The Frontier Models have the same review term, so the
+    # same rule gives them RC Delinked. The difference (all content kept 30
+    # days, not only flagged content) is inside "the host keeps content for
+    # abuse checks". With a Cloud Master Agreement: standard -> RC Zero,
+    # Frontier -> RC Delinked (the 30-day log stays, no human review).
+    # OPEN (pull request 26): a strict reading of the Bedrock boundary (staff
+    # review = RC Contribute, as for Fable) moves ALL five Gemini models to RC
+    # Contribute. The definitions do not decide between the two readings.
     #
     # Thinking level by profile (Mike, 2026-12-10): fast / balanced / deep set
-    # the Gemini `thinking_level`; an explicit reasoning_effort wins. The values
+    # the Gemini `thinking_level`; an explicit reasoning_effort wins (the user
+    # sets it in the interface or through the API). The values
     # each model accepts were probed live on 2026-12-10 (a value outside the
     # list gets HTTP 400 from Google). Output tokens of a 2-word answer, thinking
     # included: see the notes of each entry.
@@ -796,20 +823,41 @@ CATALOG: list[CatalogEntry] = [
         tier="vertex",
         enabled=True,
         backend="vertex",
-        # RC Contribute, NOT Delinked (Mike, 2026-12-10): a Google Frontier
-        # Model. Google logs every prompt and response for up to 30 days and,
-        # with no Cloud Master Agreement, can review flagged prompts.
-        min_class="contribute",
+        # A Google Frontier Model: Google logs every prompt and response for
+        # up to 30 days. RC Delinked by the one rule above (same staff-review
+        # term as the standard Gemini models).
+        min_class="delinked",
         # Same overhead as Hydrogen (2026-12-10).
         count_fixed=29,
         count_per_message=5,
         inference=_gemini_thinking(("low", "medium", "high", "xhigh"), "low", "medium", "high",
                                    sampling=False),
         notes="Google Gemini 4 Neon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
-        "Model: Google logs every prompt and response for up to 30 days and can review "
-        "flagged prompts (no Cloud Master Agreement). That is more than RC Delinked "
-        "allows, so the class is RC Contribute. Thinking level by profile: fast=LOW, "
-        "balanced=MEDIUM, deep=HIGH (the Google default).",
+        "Model: Google logs every prompt and response for up to 30 days (automated abuse "
+        "checks) and, on the online terms, staff can assess a flagged prompt, as for "
+        "the standard Gemini models. RC Delinked by the same rule as those models. "
+        "Thinking level by profile: fast=LOW, balanced=MEDIUM, deep=HIGH (the Google default).",
+    ),
+    CatalogEntry(
+        public_id="gemini-4-carbon",
+        provider="google",
+        upstream_id="gemini-4-carbon",
+        tier="vertex",
+        enabled=True,
+        backend="vertex",
+        # A Google Frontier Model, same terms and same class rule as Neon.
+        min_class="delinked",
+        # Billed promptTokenCount = countTokens + 26 + 5 per content (2026-12-10).
+        count_fixed=26,
+        count_per_message=5,
+        # Accepts LOW / MEDIUM / HIGH (Google default MEDIUM). No XHIGH, no MINIMAL.
+        inference=_gemini_thinking(("low", "medium", "high"), "low", "medium", "high",
+                                   sampling=False),
+        notes="Google Gemini 4 Carbon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
+        "Model (same logging terms as Neon), RC Delinked by the same rule. Thinking level "
+        "by profile: fast=LOW, balanced=MEDIUM (the Google default), deep=HIGH. Requests "
+        "for the deprecated gemini-4-argon go to this model at Google from 2026-12-15; "
+        "the gateway has no argon entry.",
     ),
     CatalogEntry(
         # The name says "vertex": this is Gemma hosted by Google, not the

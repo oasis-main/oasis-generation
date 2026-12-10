@@ -21,6 +21,7 @@ from test_browser_stream import auth, body, cap, frames  # noqa: F401
 from test_browser_stream import client as cap_client
 
 FLASH, LITE, HYDROGEN, NEON = "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"
+CARBON = "gemini-4-carbon"
 GEMMA, GEMMA_UPSTREAM = "gemma-4-26b-vertex", "gemma-4-26b-a4b-it-maas"
 SAFETY_KEY = "k" * 40
 ON, OFF = "proj-cache-on", "proj-cache-off"
@@ -563,25 +564,24 @@ def test_a_vertex_count_fails_closed(fake):
 
 def test_the_gemini_roster():
     by_id = {e.public_id: e for e in catalog.CATALOG if e.backend == "vertex"}
-    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE, HYDROGEN, NEON}   # Mike, 2026-12-10
+    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE, HYDROGEN, NEON, CARBON}   # Mike, 2026-12-10
     # Gemma on Vertex is an experimental (Pre-GA) endpoint: off until Mike decides.
     assert {k for k, e in by_id.items() if not e.enabled} == {GEMMA}
-    assert not any("argon" in k or "carbon" in k for k in by_id)                # Mike: not these two
+    assert not any("argon" in k for k in by_id)                                  # Mike: no argon
     assert by_id[GEMMA].upstream_id == GEMMA_UPSTREAM
     for e in by_id.values():
         assert e.provider == "google" and (e.upstream_id == e.public_id or e.public_id == GEMMA)
-        assert e.min_class in ("delinked", "contribute")   # never RC Zero without a Cloud Master Agreement
+        # One rule for all Google models: the class of the standard Gemini models
+        # (GEN-014 section 7.3). Never RC Zero without a Cloud Master Agreement.
+        assert e.min_class == "delinked"
         assert e.client_tools is False                     # not probed
         assert e.public_id in org_spend.PROVIDER_COST_PER_1M, "a Gemini model needs its own cost row"
         assert e.capabilities()["min_class"] == e.min_class
-    # A Google Frontier Model logs every prompt and response: not RC Delinked.
-    assert by_id[NEON].min_class == "contribute"
-    assert all(by_id[m].min_class == "delinked" for m in (FLASH, LITE, HYDROGEN, GEMMA))
     # The hosted Gemma cannot be taken for an own-runner Gemma.
     assert "vertex" in GEMMA and all(e.backend != "vertex" for e in catalog.CATALOG
                                      if e.public_id.startswith("gemma-4-") and e.public_id != GEMMA)
     # Only the Gemini 4 models have a count overhead.
-    assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON}
+    assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON, CARBON}
 
 
 def test_gemini_cost_rows():
@@ -589,6 +589,7 @@ def test_gemini_cost_rows():
     assert org_spend.call_cost_usd(LITE, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(2.83)
     assert org_spend.call_cost_usd(HYDROGEN, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(9.075)
     assert org_spend.call_cost_usd(NEON, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(18.15)
+    assert org_spend.call_cost_usd(CARBON, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(24.20)
     assert org_spend.call_cost_usd(GEMMA, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(0.765)
 
 
@@ -608,13 +609,15 @@ def test_models_list_shows_the_enabled_gemini_models_with_their_class(vertex_env
     assert data[FLASH]["capabilities"]["min_class"] == "delinked"
     assert data[LITE]["capabilities"]["supports_temperature"] is False
     assert data[HYDROGEN]["capabilities"]["min_class"] == "delinked"
-    assert data[NEON]["capabilities"]["min_class"] == "contribute"      # a Google Frontier Model
+    assert data[NEON]["capabilities"]["min_class"] == "delinked"        # same rule as the standard models
+    assert data[CARBON]["capabilities"]["min_class"] == "delinked"
+    assert data[CARBON]["capabilities"]["effort_levels"] == ["low", "medium", "high"]   # no xhigh
     assert GEMMA not in data                                              # disabled (Pre-GA terms)
     # The effort control shows every thinking level that the model accepts.
     assert data[FLASH]["capabilities"]["effort_levels"] == ["low", "medium", "high"]
     assert data[LITE]["capabilities"]["effort_levels"] == ["minimal", "low", "medium", "high"]
     assert data[NEON]["capabilities"]["effort_levels"] == ["low", "medium", "high", "xhigh"]
-    assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON))
+    assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON, CARBON))
     assert data[FLASH]["capabilities"]["supports_temperature"] is True
     assert data["claude-opus-5-5"]["capabilities"]["min_class"] is None  # not classified yet (GEN-014 step 1)
 
@@ -831,6 +834,58 @@ def test_the_browser_stream_sends_the_label_of_the_token_user(cap, safety_env, f
 def test_the_browser_stream_sends_no_label_without_the_key(cap, vertex_env, fake):  # noqa: F811
     assert cap_client.post("/v1/chat/stream", json=body(FLASH), headers=auth()).status_code == 200
     assert "labels" not in fake.calls[-1]["config"]
+
+
+# ---- the thinking level that the user sets (reasoning_effort) -----------------------------------
+
+@pytest.mark.parametrize("model,level", [(FLASH, "low"), (LITE, "minimal"), (HYDROGEN, "xhigh"),
+                                         (NEON, "xhigh"), (CARBON, "high")])
+def test_the_browser_stream_sends_the_level_the_user_set(cap, vertex_env, fake, model, level):  # noqa: F811
+    r = cap_client.post("/v1/chat/stream", json=body(model, reasoning_effort=level), headers=auth())
+    assert r.status_code == 200, r.text
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": level.upper()}
+
+
+def test_the_browser_stream_uses_the_profile_default_with_no_level(cap, vertex_env, fake):  # noqa: F811
+    for extra in ({}, {"reasoning_effort": None}):
+        assert cap_client.post("/v1/chat/stream", json=body(HYDROGEN, **extra), headers=auth()).status_code == 200
+        assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM"}   # balanced
+
+
+@pytest.mark.parametrize("model,level", [(FLASH, "minimal"), (FLASH, "xhigh"), (CARBON, "xhigh"),
+                                         (HYDROGEN, "minimal"), (FLASH, "LOW"), (FLASH, "max"), (FLASH, "bogus")])
+def test_a_level_the_model_does_not_accept_is_refused_before_the_call(cap, vertex_env, fake, model, level):  # noqa: F811
+    r = cap_client.post("/v1/chat/stream", json=body(model, reasoning_effort=level), headers=auth())
+    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported_reasoning_effort", r.text
+    for lv in catalog.resolve(model).capabilities()["effort_levels"]:
+        assert lv in r.json()["error"]["message"]                     # the answer names the accepted values
+    assert fake.calls == [] and cap[1].events == []                   # no upstream call, nothing billed
+
+
+@pytest.mark.parametrize("bad", [3, "", ["low"], {"effort": "low"}, "x" * 17])
+def test_a_level_that_is_not_a_short_string_is_a_bad_request(cap, vertex_env, fake, bad):  # noqa: F811
+    r = cap_client.post("/v1/chat/stream", json=body(FLASH, reasoning_effort=bad), headers=auth())
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request" and fake.calls == []
+
+
+def test_the_accepted_levels_are_the_levels_models_lists():
+    for e in catalog.enabled_models():
+        caps = e.capabilities()
+        levels = caps["effort_levels"] if caps["supports_effort"] else []
+        for lv in levels:
+            assert e.effort_error(lv) is None
+        assert e.effort_error("no-such-level") is not None
+        if not levels:
+            assert "no reasoning_effort control" in e.effort_error("low")
+
+
+def test_the_service_route_still_moves_a_level_to_the_nearest_accepted_one(vertex_env, fake):
+    # /v1/chat/completions (bots, OpenAI clients): "max" and "minimal" are not an error.
+    req = {"model": CARBON, "messages": [{"role": "user", "content": "hi"}]}
+    assert svc.post("/v1/chat/completions", json={**req, "reasoning_effort": "max"}).status_code == 200
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "HIGH"}
+    assert svc.post("/v1/chat/completions", json={**req, "reasoning_effort": "minimal"}).status_code == 200
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "LOW"}
 
 
 # ---- Gemma 4 26B hosted by Google ---------------------------------------------------------------

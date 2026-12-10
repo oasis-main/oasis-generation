@@ -799,6 +799,7 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
     entry = resolve(req.model)
     if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS or not _servable(entry, settings):
         raise ApiError(404, "unknown_model", f"unknown or disabled model: {req.model!r}")
+    _check_effort(entry, req.reasoning_effort)
     if not rt.meter.available():
         raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
                        headers={"Retry-After": "30"})
@@ -811,6 +812,15 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
     return StreamingResponse(
         browser_stream.with_keepalive(gen), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": request_id})
+
+
+def _check_effort(entry, value) -> None:
+    """A reasoning_effort the user set must be a value /v1/models lists for the model."""
+    if value is None:
+        return
+    reason = entry.effort_error(value)
+    if reason:
+        raise ApiError(400, "unsupported_reasoning_effort", reason)
 
 
 def _panel_entries(models: list[str], settings: Settings):
@@ -870,6 +880,8 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
     preq = panel.parse_body(raw, ApiError)
     panel.check_grant(claims, preq, ApiError)
     entries = _panel_entries(preq.models, settings)
+    for e in entries:
+        _check_effort(e, preq.reasoning_effort.get(e.public_id))
     limits = panel.output_limits(claims, entries, ApiError)
     panel.check_counts(claims, await _panel_counts(rt, entries, preq.messages, settings), ApiError)
     if not rt.meter.available():

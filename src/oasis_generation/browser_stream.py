@@ -310,6 +310,10 @@ class StreamRequest:
     messages: list[dict]
     tools: list[dict]
     client_request_id: str
+    # The thinking / reasoning level the user set, or None (the profile default
+    # of the model applies). Same field as /v1/chat/completions. main.py checks
+    # it against the model (CatalogEntry.effort_error) before the stream starts.
+    reasoning_effort: str | None = None
 
 
 def parse_body(body) -> StreamRequest:
@@ -325,7 +329,18 @@ def parse_body(body) -> StreamRequest:
             raise ApiError(400, "bad_request", f"each message needs a role in {list(_ROLES)}")
     if not isinstance(crid, str) or not crid or len(crid) > MAX_CLIENT_REQUEST_ID:
         raise ApiError(400, "bad_request", "client_request_id is required (a uuid)")
-    return StreamRequest(model, messages, _normalize_tools(body.get("tools")), crid)
+    return StreamRequest(model, messages, _normalize_tools(body.get("tools")), crid,
+                         parse_effort(body.get("reasoning_effort")))
+
+
+def parse_effort(value) -> str | None:
+    """`reasoning_effort` of a browser request: absent / null -> None, else a
+    short string. The per-model check is CatalogEntry.effort_error."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or len(value) > 16:
+        raise ApiError(400, "bad_request", "reasoning_effort must be a string, for example \"low\"")
+    return value
 
 
 # ---- upstream sources: OpenAI chunk dicts ----------------------------------------------
@@ -615,6 +630,8 @@ async def stream_session(
         body["tools"] = req.tools
     if max_tokens is not None:
         body["max_tokens"] = int(max_tokens)
+    if req.reasoning_effort:
+        body["reasoning_effort"] = req.reasoning_effort
     tr = Translator()
     seq = 0
     status = "error"

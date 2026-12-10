@@ -21,6 +21,10 @@ dependencies = [
   # scripts/fetch_tokenizers.py; nothing is fetched at request time.
   "tiktoken>=0.8",
   "tokenizers>=0.20",
+  # Vertex AI backend (Gemini; vertex.py). Pure Python. Credentials come from
+  # Workload Identity Federation (google-auth, a dependency of this SDK) or
+  # Application Default Credentials; no key file. Tested with 3.9.0.
+  "google-genai>=3.9",
 ]
 
 # The gateway stays CPU-slim; the GPU serving stack is an extra so the

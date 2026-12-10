@@ -132,6 +132,24 @@ class Settings(BaseSettings):
     # Optional: keep the totals over a task restart (a path on a volume).
     org_spend_state_file: str = _env("ORG_SPEND_STATE_FILE", "")
 
+    # ── Vertex AI / Gemini (GEN-014 section 7.3; vertex.py) ──
+    # Vertex caching is a project setting, so there are two projects. Empty =
+    # that path is not configured: the Gemini models are then not listed and
+    # answer 404. VERTEX_PROVIDER_CACHE selects the project for every call (the
+    # per-user toggle is a later change). "off" never falls back to the cache-on
+    # project.
+    vertex_project_cache_on: str = _env("VERTEX_PROJECT_CACHE_ON", "")
+    vertex_project_cache_off: str = _env("VERTEX_PROJECT_CACHE_OFF", "")
+    vertex_provider_cache: Literal["on", "off"] = _env("VERTEX_PROVIDER_CACHE", "on")
+    vertex_location: str = _env("VERTEX_LOCATION", "global")
+    # Workload Identity Federation (no key file). Both set = the gateway's AWS
+    # role impersonates this service account. Both empty = Application Default
+    # Credentials (local development).
+    #   audience: //iam.googleapis.com/projects/<number>/locations/global/
+    #             workloadIdentityPools/<pool>/providers/<provider>
+    vertex_wif_audience: str = _env("VERTEX_WIF_AUDIENCE", "")
+    vertex_service_account: str = _env("VERTEX_SERVICE_ACCOUNT", "")
+
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 
     @property

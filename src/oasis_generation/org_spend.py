@@ -71,6 +71,22 @@ PROVIDER_COST_PER_1M: dict[str, dict[str, float]] = {
     "claude-haiku-5-5": _row(0.11, 0.55, 0.1375, 0.0055),
     "claude-haiku-4-5": _row(1.10, 5.50, 1.375, 0.11),
 }
+# Gemini on Vertex AI, global endpoint, standard (pay-as-you-go) list price, read
+# 2026-12-10 from https://cloud.google.com/model-garden/pricing ("Gemini platform
+# pricing"). NOT yet in the oasis-cloud price_table: add the same rows there.
+#   - gemini-3.8-flash: the list price. Until 2026-12-31 Google gives 50% back as
+#     a credit (0.75 / 3.75); the pool counts the price before the credit.
+#   - cache_write: Vertex implicit caching has no write charge today and the
+#     gateway reports 0 write tokens. Gemini 4 Hydrogen and Neon get a write
+#     price (1.25 x input) on 2027-01-12; that value is used now.
+#   - No long-context tier: the price above 200K input tokens is the same.
+VERTEX_COST_SOURCE = "cloud.google.com/model-garden/pricing 2026-12-10"
+PROVIDER_COST_PER_1M.update({
+    "gemini-3.8-flash": _row(1.50, 7.50, 1.50, 0.15),
+    "gemini-3.5-flash-lite": _row(0.30, 2.50, 0.30, 0.03),
+    "gemini-4-hydrogen": _row(1.50, 7.50, 1.875, 0.075),
+    "gemini-4-neon": _row(3.00, 15.00, 3.75, 0.15),
+})
 # Haiku 5.5 costs more above a prompt size (price_table LONG_CONTEXT).
 LONG_CONTEXT: dict[str, tuple[int, dict[str, float]]] = {
     "claude-haiku-5-5": (100_000, _row(0.55, 2.75, 0.6875, 0.0275)),

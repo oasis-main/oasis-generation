@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pydantic import BaseModel
 
-from . import bedrock, browser_stream, mantle, org_spend, panel, token_count, wiring
+from . import bedrock, browser_stream, mantle, org_spend, panel, token_count, vertex, wiring
 from .browser_stream import ApiError
 from .capability import check_inference_allowed, check_jwks_url
 from .byok import ByokError
@@ -260,15 +260,21 @@ async def list_models(request: Request, settings: Settings = Depends(get_setting
         browser_stream.check_same_origin(request, settings)
         await browser_stream.authenticate(token, browser_stream.runtime(settings), "gen:models")
         request.state.served_by = "local"
-        return _local_models()
+        return _local_models(settings)
     check_auth(request, settings)
     if _route_of(request, settings) == "remote":
         return await _forward_remote(request, settings, "GET", "/models", None)
     request.state.served_by = "local"
-    return _local_models()
+    return _local_models(settings)
 
 
-def _local_models() -> dict:
+def _servable(entry: CatalogEntry, settings: Settings) -> bool:
+    """False for a Vertex model while no Vertex project is configured: the model
+    is then not listed and answers 404, like a disabled model."""
+    return entry.backend != "vertex" or vertex.configured(settings)
+
+
+def _local_models(settings: Settings) -> dict:
     # `capabilities` is an oasis-generation extension to the OpenAI model object
     # (standard clients ignore unknown fields); it drives the Telegram /genconfig
     # surface so each model shows only the controls it actually supports (§7.7).
@@ -283,7 +289,7 @@ def _local_models() -> dict:
                 "provider": m.provider,
                 "capabilities": m.capabilities(),
             }
-            for m in enabled_models()
+            for m in enabled_models() if _servable(m, settings)
         ],
     }
 
@@ -673,8 +679,24 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
     if table_holder is not None:
         return await _routed_chat(request, body, settings, table_holder)
     entry = resolve(body.get("model", ""))
-    if entry is None:
+    if entry is None or not _servable(entry, settings):
         raise HTTPException(status_code=404, detail=f"unknown or disabled model: {body.get('model')!r}")
+
+    if entry.backend == "vertex":
+        # Gemini on Vertex AI (google-genai; WIF or ADC credentials, no key file).
+        try:
+            tg = vertex.target(settings)
+            if body.get("stream"):
+                outcome = {}
+                return _logged_stream(request, entry, vertex.stream(
+                    entry.upstream_id, body, tg, entry.public_id, entry.inference, outcome=outcome,
+                ), outcome)
+            payload = await vertex.complete(entry.upstream_id, body, tg, entry.public_id, entry.inference)
+            return _logged_json(request, entry, payload)
+        except HTTPException:
+            raise
+        except Exception as exc:  # credential / network / model errors -> 502
+            raise HTTPException(status_code=502, detail=f"vertex error: {exc}") from exc
 
     if entry.backend == "bedrock":
         try:
@@ -771,7 +793,7 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     req = browser_stream.parse_body(raw)
     entry = resolve(req.model)
-    if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
+    if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS or not _servable(entry, settings):
         raise ApiError(404, "unknown_model", f"unknown or disabled model: {req.model!r}")
     if not rt.meter.available():
         raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
@@ -787,11 +809,11 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": request_id})
 
 
-def _panel_entries(models: list[str]):
+def _panel_entries(models: list[str], settings: Settings):
     entries = []
     for m in models:
         entry = resolve(m)
-        if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS:
+        if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS or not _servable(entry, settings):
             raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
         entries.append(entry)
     return entries
@@ -799,8 +821,9 @@ def _panel_entries(models: list[str]):
 
 async def _panel_counts(rt, entries, messages, settings, use_cache=True):
     try:
+        vertex_target = vertex.target(settings) if vertex.configured(settings) else None
         return await token_count.count_panel(entries, messages, settings.bedrock_region, rt.panel_counts,
-                                             use_cache=use_cache)
+                                             use_cache=use_cache, vertex_target=vertex_target)
     except token_count.CountUnavailable as exc:
         logger.warning("panel token count failed: %s", exc)
         raise ApiError(503, "token_count_unavailable",
@@ -816,12 +839,14 @@ async def chat_panel_count(request: Request, settings: Settings = Depends(get_se
     which prices exactly them. `method` says how each count was made:
     bedrock_count_tokens / bedrock_mantle_count_tokens (real counts), the same
     with "_via_<sister>" (the count of a sister model with the same tokenizer,
-    catalog `count_with`), or estimate (JSON characters / 4, x 1.25 + 1,000). Fail closed: 503 token_count_unavailable."""
+    catalog `count_with`), vertex_count_tokens / vertex_count_tokens_calibrated
+    (Vertex countTokens; calibrated = plus the catalog overhead of a Gemini 4
+    model), a local tokenizer method, or estimate (JSON characters / 4, x 1.25 + 1,000). Fail closed: 503 token_count_unavailable."""
     rt, claims = await _metered_caller(request, settings)
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     models, messages = panel.parse_count_body(raw, ApiError)
     panel.check_size(claims, models, ApiError)
-    entries = _panel_entries(models)
+    entries = _panel_entries(models, settings)
     counts = await _panel_counts(rt, entries, messages, settings, use_cache=False)
     return JSONResponse({
         "input_tokens": {m: counts[m].input_tokens for m in models},
@@ -840,7 +865,7 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     preq = panel.parse_body(raw, ApiError)
     panel.check_grant(claims, preq, ApiError)
-    entries = _panel_entries(preq.models)
+    entries = _panel_entries(preq.models, settings)
     limits = panel.output_limits(claims, entries, ApiError)
     panel.check_counts(claims, await _panel_counts(rt, entries, preq.messages, settings), ApiError)
     if not rt.meter.available():

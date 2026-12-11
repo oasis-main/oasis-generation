@@ -40,6 +40,7 @@ key type from the token. `none`, `HS*`, `ES*`, `RS*` are rejected (`bad_alg`).
 | `jti` | string, non-empty | unique per token; the revocation key |
 | `iat`, `exp` | integers (seconds) | `0 < exp - iat <= 900`. Floats are `malformed`. `exp <= iat` is `bad_lifetime`; `exp - iat > 900` is `lifetime_too_long`. |
 | `ws` | string[] (optional) | workspace session ids. Optional for `oasis-gen`. **Required and non-empty for `oasis-ws`** (section 9). If present it must be a list of strings, else `malformed`. |
+| `rc` | string (optional, GEN-016) | retention class of the user: `zero` < `delinked` < `contribute`. Not required. Absent, not a string, or any other value means `zero`; the token is never refused for it. The gateway uses it only when `RETENTION_CLASS_ENFORCE` is true (section 5.1). |
 
 Clock leeway: 30 s (expired only when `now >= exp + 30`; not yet valid when `iat > now + 30`).
 
@@ -69,6 +70,23 @@ revocation, then (workspace only) session, then scope. Nothing about a claim is 
 
 `GET /v1/models` needs only a valid token with `gen:models`; free tier may list models.
 Allowance exhausted: 429 `spend_cap_reached` (hard stop, ORG-172 10.5).
+
+### 5.1 Retention class (GEN-016, only when `RETENTION_CLASS_ENFORCE` is true)
+
+The effective class is the `rc` claim (section 2). Each model has `min_class` (`GET /v1/models`).
+On `/v1/chat/stream`, `/v1/chat/panel` and `/v1/chat/panel/count` (every panel model is checked
+before any call), the gateway answers before any upstream call:
+
+| Condition | Answer |
+|---|---|
+| model `min_class` is not set | 403 `class_unknown` |
+| model `min_class` is above the effective class | 403 `class_not_allowed`; body has `required_class` and `class` |
+| the gateway has no provider route that keeps the model in its class | 503 `class_route_unconfigured`; body has `required_class` |
+
+The gateway never sends the request to another model instead. `GET /v1/models` lists only the
+allowed models; `?include_locked=true` also lists the others with `locked: true`, `locked_reason`
+(`class`, `class_unknown` or `route_unconfigured`) and `min_class`. With enforcement off
+(default), nothing is refused and the list is not filtered.
 
 ## 6. Revocation
 

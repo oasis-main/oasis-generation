@@ -195,8 +195,13 @@ class CatalogEntry(BaseModel):
     count_fixed: int = 0
     count_per_message: int = 0
     # GEN-014 section 5 step 1: the lowest retention class that may call this
-    # model. None = not classified yet. The gateway does not enforce the class
-    # yet (GEN-014 section 5 steps 2 to 5); /v1/models shows it.
+    # model. None = not classified yet. With RETENTION_CLASS_ENFORCE on
+    # (GEN-016, retention.py) a None model answers 403 class_unknown and is
+    # not listed (fail closed); /v1/models shows the value either way.
+    # Source of each value: the Bedrock `allowed_modes` from the Mantle
+    # /v1/models list, us-east-1, 2026-11-12 (GEN-014 section 2): `none` ->
+    # zero, `default` -> delinked, `aws_review` -> contribute. Own runner ->
+    # zero (GEN-014 section 3: self-hosted, no content logs).
     min_class: RetentionClass | None = None
     notes: str = ""
 
@@ -309,6 +314,8 @@ CATALOG: list[CatalogEntry] = [
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-coder-fable5-composer2.5-v1-gguf:Q4_K_M",
         tier="S",
         enabled=True,
+        # Own runner: no provider, no content logs (GEN-014 section 3).
+        min_class="zero",
         # client_tools stays False: not probed yet (the runner was not reachable from the probe host, 2026-11-07).
         # Local llama.cpp: thinking is intrinsic (not gateway-controllable); the
         # profiles advertise max_tokens for the UI (small — 36GB-Mac / OOM cap).
@@ -324,6 +331,8 @@ CATALOG: list[CatalogEntry] = [
         upstream_id="huggingface.co/yuxinlu1/gemma-4-12b-agentic-fable5-composer2.5-v2-3.5x-tau2-gguf:Q4_K_M",
         tier="S",
         enabled=True,
+        # Own runner: no provider, no content logs (GEN-014 section 3).
+        min_class="zero",
         # client_tools stays False: not probed yet (the runner was not reachable from the probe host, 2026-11-07).
         inference=_native_thinking(2048, 4096, 8192),
         notes="Community distill, tau2-telecom ~55% vs ~15% base (author-run). GEN-002 pass "
@@ -379,6 +388,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 4.8 via Bedrock. Adaptive thinking; effort "
         "fast=low / balanced=high / deep=xhigh; temperature removed (400s, verified 2026-07-24).",
@@ -391,6 +402,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 5 via Bedrock (added 2026-08-24, ADM-048). Until "
         "now Opus 5 was reachable ONLY by Nimbus, which carries a direct amazon-bedrock "
@@ -408,6 +421,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 5.5 via Bedrock (added 2026-09-28). Inference policy "
         "mirrors Opus 5 (adaptive thinking, effort ladder, temperature removed). First "
@@ -426,6 +441,12 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # GEN-014 section 2: every GPT-6 / 6.1 model has lowest mode `default`.
+        # Converse cannot select a Mantle project, so with
+        # BEDROCK_ACCOUNT_MODE=none this model has no route (503
+        # class_route_unconfigured). Do not move it to Mantle: Mantle answered
+        # 404 for it (note below).
+        min_class="delinked",
         notes="OpenAI GPT-6 Astra via Bedrock CONVERSE (added 2026-09-28). NOT on the "
         "bedrock-mantle Responses endpoint that serves GPT-5.6: mantle returns 404 'The model "
         "openai.gpt-6-astra does not exist'. Converse returned HTTP 200. Inference block left "
@@ -443,6 +464,12 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-12-03
         backend="bedrock",
+        # GEN-014 section 2: every GPT-6 / 6.1 model has lowest mode `default`.
+        # Converse cannot select a Mantle project, so with
+        # BEDROCK_ACCOUNT_MODE=none this model has no route (503
+        # class_route_unconfigured). Do not move it to Mantle: Mantle answered
+        # 404 for it (note below).
+        min_class="delinked",
         notes="OpenAI GPT-6.1 Sol via Bedrock CONVERSE (added 2026-12-03). Bedrock lists "
         "base model openai.gpt-6.1-sol and the us. / global. inference profiles in "
         "us-east-1. Same path and policy as GPT-6 Astra: Converse, no inference block "
@@ -456,6 +483,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 5 via Bedrock (added 2026-07-24). Adaptive thinking; "
         "deep effort capped at high; ~30% heavier tokenizer, hence the roomier max_tokens. "
@@ -474,6 +503,10 @@ CATALOG: list[CatalogEntry] = [
         # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
         count_with="claude-opus-5-5",
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced). GEN-014 section 2
+        # does not name this model in the Mantle list of models that allow
+        # `none`, and no other source says it does. Set it after a prod probe
+        # (a Converse call under account mode `none`).
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 5.5 via Bedrock (added 2026-10-07). Inference policy "
         "mirrors Sonnet 5. Inference profile listed in us-east-1 and a raw Converse call "
@@ -494,6 +527,10 @@ CATALOG: list[CatalogEntry] = [
         # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
         count_with="claude-opus-5-5",
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced). GEN-014 section 2
+        # does not name this model in the Mantle list of models that allow
+        # `none`, and no other source says it does. Set it after a prod probe
+        # (a Converse call under account mode `none`).
         # Thinking off is accepted at effort low/medium/high (xhigh/max 400).
         # Used by short classification calls (model-select decider: effort
         # high, thinking off). Not yet probed live on Bedrock.
@@ -552,6 +589,10 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced). GEN-014 section 2
+        # does not name this model in the Mantle list of models that allow
+        # `none`, and no other source says it does. Set it after a prod probe
+        # (a Converse call under account mode `none`).
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 4.6 via Bedrock, replacing the direct "
         "Anthropic path (ADM-053).",
@@ -564,6 +605,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 4.7 via Bedrock, replacing the direct "
         "Anthropic path (ADM-053).",
@@ -576,6 +619,8 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # Mantle /v1/models lists this model as allowing `none` (GEN-014 section 2).
+        min_class="zero",
         # NO adaptive-thinking block. Haiku 4.5 rejects it outright:
         # "adaptive thinking is not supported on this model" (ValidationException,
         # observed live 2026-08-28). A raw Converse probe SUCCEEDS on this model
@@ -596,6 +641,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced): this model is not
+        # on the Mantle list (GEN-014 section 2), so its lowest mode is not
+        # known. Set it after a prod probe under account mode `none`.
         notes="Amazon Nova 2 Lite via Bedrock. Among the cheapest text models on "
         "the account. No thinking/effort controls — inference defaults are left "
         "unset on purpose so nothing is injected that the model does not accept. "
@@ -610,6 +658,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced): this model is not
+        # on the Mantle list (GEN-014 section 2), so its lowest mode is not
+        # known. Set it after a prod probe under account mode `none`.
         notes="Amazon Nova Micro via Bedrock. Cheapest option here; text only, "
         "small context. Intended for high-volume mechanical work where Sonnet is "
         "pure waste. Probed live 2026-08-28 (Converse, HTTP 200).",
@@ -623,6 +674,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
+        # min_class stays None (class_unknown when enforced): this model is not
+        # on the Mantle list (GEN-014 section 2), so its lowest mode is not
+        # known. Set it after a prod probe under account mode `none`.
         inference=_native_thinking(),
         notes="Z.AI GLM-5 via Bedrock. Kept 2026-07-24 as the interim stand-in for the "
         "self-hosted glm-5.2 tier. Thinking left native (no adaptive/effort injection) "
@@ -642,6 +696,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock_mantle",
+        # GEN-014 section 2: every GPT-5.6 model has lowest mode `default`. The
+        # call sends OpenAI-Project = MANTLE_PROJECTS_JSON["delinked"][region].
+        min_class="delinked",
         base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
         inference=InferenceDefaults(
             # Reasoning is intrinsic; effort dials it. Ladder verified live
@@ -670,6 +727,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock_mantle",
+        # GEN-014 section 2: every GPT-5.6 model has lowest mode `default`. The
+        # call sends OpenAI-Project = MANTLE_PROJECTS_JSON["delinked"][region].
+        min_class="delinked",
         base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
         inference=InferenceDefaults(
             thinking="always_on",
@@ -699,6 +759,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock_mantle",
+        # GEN-014 section 2: every GPT-5.6 model has lowest mode `default`. The
+        # call sends OpenAI-Project = MANTLE_PROJECTS_JSON["delinked"][region].
+        min_class="delinked",
         base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
         inference=InferenceDefaults(
             thinking="always_on",

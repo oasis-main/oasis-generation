@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 import anyio
 import httpx
 
-from . import bedrock, mantle, vertex
+from . import bedrock, mantle, retention, vertex
 from .capability import (AUD_GEN, AuthState, JwksCache, http_fetch_jwks, peek_kid, verify)
 from .catalog import CatalogEntry
 from .config import Settings
@@ -415,8 +415,11 @@ def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings,
         return _chunks_from_sse(bedrock.stream(
             entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference))
     if entry.backend == "bedrock_mantle":
+        # GEN-016: the Mantle project of the MODEL's class (None for zero).
+        project = retention.mantle_project(entry, settings)
         return _chunks_from_sse(mantle.stream(
-            entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference))
+            entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference,
+            **({"project": project} if project else {})))
     if entry.backend == "vertex":
         try:
             tg = vertex.target(settings)
@@ -718,7 +721,8 @@ def _meter(rt: CapabilityRuntime, entry: CatalogEntry, req: StreamRequest, claim
         pool = org_spend_mod.pool_for_claims(claims)
         cost = rt.org_spend.pool(pool).add_usage(entry.public_id, u)
         usage_log_line(claims["sub"], request_id, entry.public_id, status, u, cost,
-                       estimated=bool(extra.get("usage_estimated")), now=rt.clock(), pool=pool)
+                       estimated=bool(extra.get("usage_estimated")), now=rt.clock(), pool=pool,
+                       rc=retention.claim_class(claims))
         if tr.upstream_request_id:
             extra["upstream_request_id"] = tr.upstream_request_id
         rt.meter.emit(build_usage_event(
@@ -739,19 +743,22 @@ USAGE_LOG_PREFIX = "OASIS_USAGE "
 
 
 def usage_log_line(sub: str, request_id: str, model: str, status: str, u: dict, cost_usd: float,
-                   *, estimated: bool, now: float, pool: str = "") -> None:
+                   *, estimated: bool, now: float, pool: str = "", rc: str = "zero") -> None:
     """One stdout line for each metered call (OX_AI_PROD_BETA_PLAN phase 6 item 1).
 
     The ECS log driver copies stdout to CloudWatch Logs. oasis-auth's daily billing
     check counts these lines for each user and compares them with the stored usage
     rows. This count does not depend on the MQTT broker (off in prod, plan A). The
-    line has ids and token counts only: no prompt, no answer, no token claims."""
+    line has ids and token counts only: no prompt, no answer, no token claims.
+    `rc` (GEN-016) is the effective retention class of the call (zero / delinked /
+    contribute), a class name only."""
     try:
         rec = {"ts": _dt.datetime.fromtimestamp(now, _dt.timezone.utc).isoformat(), "sub": sub,
                "request_id": request_id, "model": model, "status": status,
                "tokens_in": u["tokens_in"], "tokens_out": u["tokens_out"],
                "cache_read_tokens": u["cache_read_tokens"], "cache_write_tokens": u["cache_write_tokens"],
-               "provider_cost_usd": round(cost_usd, 6), "usage_estimated": estimated}
+               "provider_cost_usd": round(cost_usd, 6), "usage_estimated": estimated,
+               "rc": rc}
         if pool:
             rec["pool"] = pool
         print(USAGE_LOG_PREFIX + json.dumps(rec, separators=(",", ":")), flush=True)

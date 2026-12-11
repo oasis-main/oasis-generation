@@ -39,12 +39,15 @@ Errors before the stream opens are plain JSON `{"error": {"code","message"}}` wi
 | 401 | `token_expired` / `invalid_token` | refresh token via oasis-auth, retry once |
 | 402 | `payment_required` | free tier or no card: show "add a card". Body also has `tier` and `billing_state`. No inference was done. |
 | 403 | `account_suspended`, `missing_scope` or `cross_origin` | show the message |
+| 403 | `class_not_allowed` / `class_unknown` | GEN-016: the model needs a higher retention class (`required_class`, user `class`), or has no class yet. Show the message; no fallback model. Only with `RETENTION_CLASS_ENFORCE` on. |
+| 503 | `class_route_unconfigured` | GEN-016: the gateway has no provider route for the model's class. Show the message. |
 | 429 | `spend_cap_reached` / `rate_limited` | show cap and reset date from `Retry-After` |
 | 409 | `request_in_flight` | the same `client_request_id` is still running; wait or abort the first |
 | 413 | `request_too_large` | the request body is larger than the gateway cap (default 1 MiB); shorten the conversation |
 | 503 | `metering_unavailable` | the gateway refuses unmetered inference; retry later |
 
 `GET /v1/models` (scope `gen:models`) works on the free tier and returns the public model list.
+Each model has `min_class` (top level and in `capabilities`). With `RETENTION_CLASS_ENFORCE` on, the list has only the models that the token's `rc` class may call; `?include_locked=true` adds the others with `locked: true` and `locked_reason` (`class`, `class_unknown`, `route_unconfigured`), for a locked entry in the model picker (CONTRACT.md section 5.1).
 Each model has `capabilities.supports_client_tools` (bool). Send a `tools` array only to a model where it is `true`: the flag is set per catalog entry after `scripts/probe_client_tools.py` showed that the model, on its backend, ends a stream with `tool_calls` and answers after a `role:"tool"` result. For any other model, send no `tools`.
 Open item (needs one decision with Hello World): the UI proposes the Vercel AI SDK UI message stream. Choose one: (a) this contract, as is; or (b) the AI SDK protocol, with a thin adapter in oasis-ai that maps these events to it. Until chosen, Hello World builds against this file. The choice is made by changing this file by PR.
 

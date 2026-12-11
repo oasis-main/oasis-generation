@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from pydantic import BaseModel
 
-from . import bedrock, browser_stream, mantle, org_spend, panel, token_count, vertex, wiring
+from . import bedrock, browser_stream, mantle, org_spend, panel, retention, token_count, vertex, wiring
 from .browser_stream import ApiError
 from .capability import check_inference_allowed, check_jwks_url
 from .byok import ByokError
@@ -130,6 +130,7 @@ def check_auth(request: Request, settings: Settings = Depends(get_settings)) -> 
         if settings.require_auth:
             raise HTTPException(status_code=503, detail="gateway has no service tokens configured")
         request.state.client = "auth-disabled"
+        request.state.rc = retention.service_class(settings, "auth-disabled")
         return
     auth = request.headers.get("authorization", "")
     token = auth.removeprefix("Bearer ").strip()
@@ -139,6 +140,8 @@ def check_auth(request: Request, settings: Settings = Depends(get_settings)) -> 
     # Attribution rides on the request from here (ADM-050). The token is NOT
     # stored anywhere — only the name it maps to.
     request.state.client = clients[token]
+    # GEN-016: the caller's retention class (SERVICE_TOKEN_CLASSES, default zero).
+    request.state.rc = retention.service_class(settings, clients[token])
     # A gateway that forwards a bot's call (remote.py) names the bot here, so
     # this gateway's ledger can say which bot behind that gateway called.
     # Informational only: it never changes auth or routing.
@@ -171,6 +174,7 @@ def _record_usage(
     client: str, entry: CatalogEntry, usage: dict | None, streamed: bool, status: int,
     origin_client: str | None = None,
     stop_reason: str | None = None, finish_reason: str | None = None,
+    rc: str | None = None,
 ) -> None:
     # Service spend pool: every service-token call recorded here is counted.
     try:
@@ -180,7 +184,7 @@ def _record_usage(
         pass
     _record_usage_raw(
         client, entry.public_id, entry.backend, usage, streamed, status, origin_client,
-        stop_reason, finish_reason,
+        stop_reason, finish_reason, rc,
     )
 
 
@@ -188,6 +192,7 @@ def _record_usage_raw(
     client: str, model: str, backend: str, usage: dict | None, streamed: bool, status: int,
     origin_client: str | None = None,
     stop_reason: str | None = None, finish_reason: str | None = None,
+    rc: str | None = None,
 ) -> None:
     """Append one usage record. Never raises: a cost-ledger write must not be
     able to fail a model call the caller is waiting on."""
@@ -231,6 +236,9 @@ def _record_usage_raw(
             rec["finish_reason"] = finish_reason
         if origin_client:
             rec["origin_client"] = origin_client
+        # GEN-016: the caller's effective retention class (a class name only).
+        if rc:
+            rec["rc"] = rc
         path = USAGE_LOG
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
@@ -258,14 +266,18 @@ async def list_models(request: Request, settings: Settings = Depends(get_setting
     if use_capability:
         # ORG-171: any valid token with gen:models; the free tier may list models.
         browser_stream.check_same_origin(request, settings)
-        await browser_stream.authenticate(token, browser_stream.runtime(settings), "gen:models")
+        claims = await browser_stream.authenticate(token, browser_stream.runtime(settings), "gen:models")
         request.state.served_by = "local"
-        return _local_models(settings)
+        return _local_models(settings, retention.claim_class(claims), _include_locked(request))
     check_auth(request, settings)
     if _route_of(request, settings) == "remote":
         return await _forward_remote(request, settings, "GET", "/models", None)
     request.state.served_by = "local"
-    return _local_models(settings)
+    return _local_models(settings, _rc_of(request), _include_locked(request))
+
+
+def _include_locked(request: Request) -> bool:
+    return request.query_params.get("include_locked", "").lower() in ("true", "1")
 
 
 def _servable(entry: CatalogEntry, settings: Settings) -> bool:
@@ -274,24 +286,38 @@ def _servable(entry: CatalogEntry, settings: Settings) -> bool:
     return entry.backend != "vertex" or vertex.configured(settings)
 
 
-def _local_models(settings: Settings) -> dict:
+def _local_models(settings: Settings, effective: str = retention.DEFAULT_CLASS,
+                  include_locked: bool = False) -> dict:
     # `capabilities` is an oasis-generation extension to the OpenAI model object
     # (standard clients ignore unknown fields); it drives the Telegram /genconfig
     # surface so each model shows only the controls it actually supports (§7.7).
-    return {
-        "object": "list",
-        "data": [
-            {
-                "id": m.public_id,
-                "object": "model",
-                "owned_by": "oasis-generation",
-                "tier": m.tier,
-                "provider": m.provider,
-                "capabilities": m.capabilities(),
-            }
-            for m in enabled_models() if _servable(m, settings)
-        ],
-    }
+    #
+    # GEN-016, with RETENTION_CLASS_ENFORCE on: only the models that the caller's
+    # class `effective` may call are listed. include_locked=true also lists the
+    # others with locked=true and locked_reason (class / class_unknown /
+    # route_unconfigured). Every item carries min_class (also in capabilities).
+    data = []
+    for m in enabled_models():
+        if not _servable(m, settings):
+            continue
+        item = {
+            "id": m.public_id,
+            "object": "model",
+            "owned_by": "oasis-generation",
+            "tier": m.tier,
+            "provider": m.provider,
+            "min_class": m.min_class,
+            "capabilities": m.capabilities(),
+        }
+        if settings.retention_class_enforce:
+            reason = retention.lock_reason(m, effective, settings)
+            if reason is not None:
+                if not include_locked:
+                    continue
+                item["locked"] = True
+                item["locked_reason"] = reason
+        data.append(item)
+    return {"object": "list", "data": data}
 
 
 async def _proxy_openai_compatible(
@@ -369,6 +395,7 @@ async def _proxy_openai_compatible(
             _client_of(request), entry,
             payload.get("usage") if isinstance(payload, dict) else None,
             streamed=False, status=resp.status_code, origin_client=_origin_of(request),
+            rc=_rc_of(request),
         )
     return JSONResponse(payload, status_code=resp.status_code)
 
@@ -379,6 +406,31 @@ def _client_of(request: Request) -> str:
 
 def _origin_of(request: Request) -> str | None:
     return getattr(request.state, "origin_client", None)
+
+
+def _rc_of(request: Request) -> str:
+    """The service caller's effective retention class (set by check_auth)."""
+    return getattr(request.state, "rc", None) or retention.DEFAULT_CLASS
+
+
+def _refuse(ref: "retention.Refusal", *, api_error: bool):
+    """Raise a GEN-016 refusal: ApiError on the capability routes, HTTPException
+    (detail = {"code", "message", ...}) on the service routes."""
+    if api_error:
+        raise ApiError(ref.status, ref.code, ref.message, extra=ref.extra)
+    raise HTTPException(status_code=ref.status, detail={"code": ref.code, "message": ref.message, **ref.extra})
+
+
+def _enforce_class(entry: CatalogEntry | None, model: str, effective: str, settings: Settings, *,
+                   api_error: bool, region: str | None = None, check_route: bool = True) -> None:
+    """GEN-016: refuse a call that the caller's class may not make. A no-op while
+    RETENTION_CLASS_ENFORCE is off. Never falls back to another model."""
+    if not settings.retention_class_enforce:
+        return
+    ref = (retention.unknown_model_refusal(model, effective) if entry is None
+           else retention.check(entry, effective, settings, region, check_route=check_route))
+    if ref is not None:
+        _refuse(ref, api_error=api_error)
 
 
 # ── Per-client route switch (GEN-008, remote.py) ────────────────────────────
@@ -428,7 +480,8 @@ async def _forward_remote(
             finally:
                 await client.aclose()
 
-        _record_usage_raw(client_name, model, "remote", None, True, 200, _origin_of(request))
+        _record_usage_raw(client_name, model, "remote", None, True, 200, _origin_of(request),
+                          rc=_rc_of(request))
         return StreamingResponse(relay(), media_type="text/event-stream")
 
     try:
@@ -448,7 +501,8 @@ async def _forward_remote(
         ) from None
     if body is not None:
         usage = payload.get("usage") if isinstance(payload, dict) else None
-        _record_usage_raw(client_name, model, "remote", usage, False, resp.status_code, _origin_of(request))
+        _record_usage_raw(client_name, model, "remote", usage, False, resp.status_code, _origin_of(request),
+                          rc=_rc_of(request))
     return JSONResponse(payload, status_code=resp.status_code)
 
 
@@ -529,7 +583,7 @@ def _logged_json(request: Request, entry: CatalogEntry, payload: dict) -> JSONRe
     _record_usage(_client_of(request), entry, usage, streamed=False, status=200,
                   origin_client=_origin_of(request),
                   stop_reason=choice.get("upstream_stop_reason"),
-                  finish_reason=choice.get("finish_reason"))
+                  finish_reason=choice.get("finish_reason"), rc=_rc_of(request))
     return JSONResponse(payload)
 
 
@@ -549,6 +603,7 @@ def _logged_stream(
     """
     client_name = _client_of(request)
     origin = _origin_of(request)
+    rc = _rc_of(request)
 
     async def recorded():
         try:
@@ -559,7 +614,7 @@ def _logged_stream(
             _record_usage(client_name, entry, o.get("usage"), streamed=True, status=200,
                           origin_client=origin,
                           stop_reason=o.get("stop_reason"),
-                          finish_reason=o.get("finish_reason"))
+                          finish_reason=o.get("finish_reason"), rc=rc)
 
     return StreamingResponse(recorded(), media_type="text/event-stream")
 
@@ -625,6 +680,8 @@ async def _routed_chat(request: Request, body: dict, settings: Settings, table_h
         # (residency/fallback) leave nowhere legal to send it.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     entry = resolve(model)
+    # GEN-016: a routed model with no catalog entry has no known class.
+    _enforce_class(entry, model, _rc_of(request), settings, api_error=False)
     last: Exception | None = None
     for i, tg in enumerate(resolved.targets):
         try:
@@ -673,6 +730,10 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
     else:
         body = await request.json()
     if _route_of(request, settings) == "remote":
+        # GEN-016: the class check runs here (the other gateway sees only our
+        # token); the route is the other gateway's.
+        model = body.get("model", "") if isinstance(body, dict) else ""
+        _enforce_class(resolve(model), model, _rc_of(request), settings, api_error=False, check_route=False)
         return await _forward_remote(request, settings, "POST", "/chat/completions", body)
     request.state.served_by = "local"
     table_holder = wiring.routes(settings)
@@ -681,6 +742,7 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
     entry = resolve(body.get("model", ""))
     if entry is None or not _servable(entry, settings):
         raise HTTPException(status_code=404, detail=f"unknown or disabled model: {body.get('model')!r}")
+    _enforce_class(entry, entry.public_id, _rc_of(request), settings, api_error=False)
 
     if entry.backend == "vertex":
         # Gemini on Vertex AI (google-genai; WIF or ADC credentials, no key file).
@@ -722,16 +784,19 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
 
     if entry.backend == "bedrock_mantle":
         # GPT-5.6-sol — OpenAI Responses API on the bedrock-mantle endpoint (SigV4).
+        # GEN-016: the Mantle project of the MODEL's class (None for zero).
+        project = retention.mantle_project(entry, settings)
+        pkw = {"project": project} if project else {}
         try:
             if body.get("stream"):
                 outcome = {}
                 return _logged_stream(request, entry, mantle.stream(
                     entry.upstream_id, body, settings.bedrock_region,
-                    entry.public_id, entry.inference, outcome=outcome,
+                    entry.public_id, entry.inference, outcome=outcome, **pkw,
                 ), outcome)
             payload = await mantle.complete(
                 entry.upstream_id, body, settings.bedrock_region,
-                entry.public_id, entry.inference,
+                entry.public_id, entry.inference, **pkw,
             )
             return _logged_json(request, entry, payload)
         except HTTPException:
@@ -799,6 +864,7 @@ async def chat_stream(request: Request, settings: Settings = Depends(get_setting
     entry = resolve(req.model)
     if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS or not _servable(entry, settings):
         raise ApiError(404, "unknown_model", f"unknown or disabled model: {req.model!r}")
+    _enforce_class(entry, entry.public_id, retention.claim_class(claims), settings, api_error=True)
     _check_effort(entry, req.reasoning_effort)
     if not rt.meter.available():
         raise ApiError(503, "metering_unavailable", "usage metering is unavailable; retry later",
@@ -823,13 +889,18 @@ def _check_effort(entry, value) -> None:
         raise ApiError(400, "unsupported_reasoning_effort", reason)
 
 
-def _panel_entries(models: list[str], settings: Settings):
+def _panel_entries(models: list[str], settings: Settings, claims: dict):
+    """The catalog entries of a panel. Every model is checked (known, servable,
+    retention class) before any count or model call starts."""
     entries = []
     for m in models:
         entry = resolve(m)
         if entry is None or entry.backend not in browser_stream.STREAM_BACKENDS or not _servable(entry, settings):
             raise ApiError(404, "unknown_model", f"unknown or disabled model: {m!r}")
         entries.append(entry)
+    effective = retention.claim_class(claims)
+    for entry in entries:
+        _enforce_class(entry, entry.public_id, effective, settings, api_error=True)
     return entries
 
 
@@ -860,7 +931,7 @@ async def chat_panel_count(request: Request, settings: Settings = Depends(get_se
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     models, messages = panel.parse_count_body(raw, ApiError)
     panel.check_size(claims, models, ApiError)
-    entries = _panel_entries(models, settings)
+    entries = _panel_entries(models, settings, claims)
     counts = await _panel_counts(rt, entries, messages, settings, use_cache=False)
     return JSONResponse({
         "input_tokens": {m: counts[m].input_tokens for m in models},
@@ -879,7 +950,7 @@ async def chat_panel(request: Request, settings: Settings = Depends(get_settings
     raw = await browser_stream.read_json_capped(request, settings.max_chat_body_bytes)
     preq = panel.parse_body(raw, ApiError)
     panel.check_grant(claims, preq, ApiError)
-    entries = _panel_entries(preq.models, settings)
+    entries = _panel_entries(preq.models, settings, claims)
     for e in entries:
         _check_effort(e, preq.reasoning_effort.get(e.public_id))
     limits = panel.output_limits(claims, entries, ApiError)

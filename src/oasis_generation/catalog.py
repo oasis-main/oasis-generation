@@ -33,6 +33,7 @@ served NOW via proxying while their owned-runner path is still on the roadmap �
 same product, cheaper backend until the economics justify self-hosting.
 """
 
+import os
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -793,12 +794,51 @@ CATALOG: list[CatalogEntry] = [
 ]
 
 
+# ── Deployment allowlist ──
+# MODEL_ALLOWLIST: a comma list of public IDs. Empty or not set: every enabled
+# model is served (dev). Set: only the named models are listed and resolved; any
+# other model answers 404, like a disabled model. The list can only remove
+# models: it never serves a model that is not `enabled`.
+# Prod beta: the Claude models only (the account has no retention agreement for
+# the other providers, so their calls fail there).
+# A model with `count_with` needs its sister on the list too, or the panel token
+# count for it answers 503 (token_count.py fails closed).
+MODEL_ALLOWLIST_ENV = "MODEL_ALLOWLIST"
+
+
+def model_allowlist(env: dict | None = None) -> frozenset[str] | None:
+    """The public IDs of MODEL_ALLOWLIST, or None when no list is set."""
+    raw = (os.environ if env is None else env).get(MODEL_ALLOWLIST_ENV, "")
+    ids = frozenset(p.strip() for p in raw.split(",") if p.strip())
+    return ids or None
+
+
+def allowlist_problems(env: dict | None = None) -> list[str]:
+    """Faults of MODEL_ALLOWLIST: an ID that is not an enabled model, or a listed
+    model whose `count_with` sister is not listed. Empty when there is none."""
+    allow = model_allowlist(env)
+    if allow is None:
+        return []
+    by_id = {m.public_id: m for m in CATALOG if m.enabled}
+    out = [f"{i}: not an enabled model" for i in sorted(allow - by_id.keys())]
+    for i in sorted(allow & by_id.keys()):
+        sister = by_id[i].count_with
+        if sister and sister not in allow:
+            out.append(f"{i}: count_with {sister} is not on the list")
+    return out
+
+
+def _allowed(m: CatalogEntry) -> bool:
+    allow = model_allowlist()
+    return m.enabled and (allow is None or m.public_id in allow)
+
+
 def enabled_models() -> list[CatalogEntry]:
-    return [m for m in CATALOG if m.enabled]
+    return [m for m in CATALOG if _allowed(m)]
 
 
 def resolve(public_id: str) -> CatalogEntry | None:
     for m in CATALOG:
-        if m.public_id == public_id and m.enabled:
+        if m.public_id == public_id and _allowed(m):
             return m
     return None

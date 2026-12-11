@@ -619,7 +619,8 @@ def test_models_list_shows_the_enabled_gemini_models_with_their_class(vertex_env
     assert data[NEON]["capabilities"]["effort_levels"] == ["low", "medium", "high", "xhigh"]
     assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON, CARBON))
     assert data[FLASH]["capabilities"]["supports_temperature"] is True
-    assert data["claude-opus-5-5"]["capabilities"]["min_class"] is None  # not classified yet (GEN-014 step 1)
+    assert data["claude-opus-5-5"]["capabilities"]["min_class"] == "zero"  # allows `none` (GEN-016)
+    assert data["glm-5"]["capabilities"]["min_class"] is None              # not classified yet
 
 
 def test_chat_completions_route(vertex_env, fake):

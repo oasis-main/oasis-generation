@@ -12,6 +12,31 @@ stay in oasis-x `.swarm/queue.md` under ORG numbers; see
 
 ## Active
 
+- [ ] [GEN-016] [WRITTEN · claude-code 2026-12-11 · branch claude/gen-016-retention-class · NOT deployed] Retention-class routing in the gateway
+      priority: high | project: O-X AI prod beta | division: GEN
+      cross-ref: oasis-x .swarm/GEN-014_RETENTION_CLASS_ROUTING_DESIGN.md sections 2, 3, 5, 7 (A1-A5, B1-B3, 7.3)
+      Why: prod is to serve Gemini (Vertex), the GPT models (Bedrock) and GLM-5 next to Claude. Prod Bedrock
+        account mode is `none` (2026-12-04). A GPT model works there only through a Mantle project with mode
+        `default`, and only a user of class delinked or higher may call it.
+      Built: retention.py. Classes zero < delinked < contribute. Capability claim `rc` (optional; absent or
+        unknown = zero). Service class: SERVICE_TOKEN_CLASSES "name:class,..." (default zero).
+        RETENTION_CLASS_ENFORCE (default false = no change). BEDROCK_ACCOUNT_MODE (default none: a Converse model
+        above zero has no route). MANTLE_PROJECTS_JSON: mantle.py sends OpenAI-Project from the MODEL's class.
+        Refusals (enforce on): 403 class_not_allowed, 403 class_unknown, 503 class_route_unconfigured; no
+        fallback; panel checks every model before any call. /v1/models filters; include_locked=true adds
+        locked + locked_reason. OASIS_USAGE line and service ledger carry `rc`.
+      Catalog min_class: zero = Opus 4.7/4.8/5/5.5, Sonnet 5, Haiku 4.5 (Mantle list, design section 2) and the
+        own-runner Gemma fine-tunes; delinked = GPT-5.6 sol/luna/terra, gpt-6-astra, gpt-6.1-sol, all Gemini.
+        None (class_unknown when enforced) = claude-sonnet-5-5, claude-haiku-5-5, claude-sonnet-4-6 (no source
+        says they allow `none`), glm-5, nova-2-lite, nova-micro.
+      Evidence (2026-12-11): tests/test_retention.py 41 passed (36 fail on the old code; the 5 others check
+        "enforce off = unchanged"); suite 1005 passed, 9 skipped (was 964 passed, 9 skipped).
+      Not in scope: RC Contribute capture writer (design step 8), Venice, AWS/GCP calls, Terraform, deploy.
+      Next: Mike merges. Then the infra operator (with Mike's approval): create the prod Mantle project
+        `rc-delinked` (mode default); set MANTLE_PROJECTS_JSON, RETENTION_CLASS_ENFORCE=true and
+        BEDROCK_ACCOUNT_MODE=none on the prod gateway. Probe Sonnet 5.5, Haiku 5.5, Sonnet 4.6, GLM-5 and Nova
+        under account mode `none`, then set their min_class.
+
 - [ ] [GEN-015] [WRITTEN · claude-code 2026-12-10 · branch claude/prod-model-allowlist · NOT deployed] MODEL_ALLOWLIST: a deployment serves only the named models
       priority: high | project: O-X AI prod beta | division: GEN
       cross-ref: oasis-x .swarm/OX_AI_PAT_READINESS.md; oasis-cloud-admin ADM-074 (prod gateway env)

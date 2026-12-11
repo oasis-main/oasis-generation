@@ -588,3 +588,39 @@ def test_count_cache_expires():
     assert c.get("m", MSGS).input_tokens == 5 and c.get("m", [{"role": "user", "content": "other"}]) is None
     now[0] = 11
     assert c.get("m", MSGS) is None
+
+
+# ---- reasoning_effort (the thinking level that the user sets) -------------------------
+
+def effort_of(up, public):
+    (kw,) = [k for k in up.seen if k["modelId"].endswith(public)]
+    return (kw.get("additionalModelRequestFields") or {}).get("output_config", {}).get("effort")
+
+
+def test_a_panel_takes_one_level_for_each_model(cap, up):
+    r = client.post("/v1/chat/panel", json=pbody(reasoning_effort={SONNET: "low"}), headers=auth(ptoken()))
+    assert r.status_code == 200, r.text
+    assert effort_of(up, SONNET) == "low"
+    assert effort_of(up, OPUS) == "high"            # not named: the balanced profile
+
+
+def test_a_panel_takes_one_level_for_all_models(cap, up):
+    r = client.post("/v1/chat/panel", json=pbody(reasoning_effort="low"), headers=auth(ptoken()))
+    assert r.status_code == 200, r.text
+    assert effort_of(up, SONNET) == "low" and effort_of(up, OPUS) == "low"
+
+
+@pytest.mark.parametrize("value,code", [
+    ({SONNET: "bogus"}, "unsupported_reasoning_effort"),
+    ("bogus", "unsupported_reasoning_effort"),
+    ({HAIKU: "low"}, "bad_request"),               # not a model of this panel
+    ({SONNET: 3}, "bad_request"),
+    (["low"], "bad_request"),
+])
+def test_a_bad_panel_level_is_refused_before_the_token_is_used(cap, up, value, code):
+    tok = ptoken()
+    r = client.post("/v1/chat/panel", json=pbody(reasoning_effort=value), headers=auth(tok))
+    assert r.status_code == 400 and r.json()["error"]["code"] == code, r.text
+    assert up.calls == []
+    # The panel token is still good.
+    assert client.post("/v1/chat/panel", json=pbody(), headers=auth(tok)).status_code == 200

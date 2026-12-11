@@ -67,12 +67,39 @@ The **`vertex`** backend (`vertex.py`) serves Gemini through the `google-genai` 
 (`vertexai=True`, location `global`). Prices, limits and the Gemini 4 choice:
 `.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md`.
 
-| Public id | State | Retention class (`min_class`) |
+| Public id | State | Retention class (`min_class`) | Thinking level: fast / balanced / deep |
+|---|---|---|---|
+| `gemini-3.8-flash` | enabled | delinked | LOW / MEDIUM / HIGH |
+| `gemini-3.5-flash-lite` | enabled | delinked | MINIMAL / MINIMAL / HIGH |
+| `gemini-4-hydrogen` | enabled | delinked | LOW / MEDIUM / HIGH |
+| `gemini-4-neon` | enabled | delinked (a Google Frontier Model) | LOW / MEDIUM / HIGH |
+| `gemini-4-carbon` | enabled | delinked (a Google Frontier Model) | LOW / MEDIUM / HIGH |
+| `gemma-4-26b-vertex` | disabled (experimental endpoint, Pre-GA terms) | delinked | none |
+
+Retention class: one rule for all Google models, on the online terms (no Cloud Master
+Agreement). Google keeps content for abuse checks (standard models: a flagged prompt,
+up to 90 days; Frontier Models: every prompt and response, up to 30 days), and Google
+staff can assess a flagged prompt for both groups. GEN-014 section 7.3 puts that in RC
+Delinked, and Mike decided on 2026-12-10 that all Gemini models are RC Delinked
+(the other option, RC Contribute for all, is in
+`.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md` section 9).
+
+Thinking level (`reasoning_effort`). The user sets it; with no field, the profile of the
+model sets it (thinking tokens are billed as output). `thinking_budget` is never sent.
+
+| Route | Field | A value the model does not accept |
 |---|---|---|
-| `gemini-3.8-flash` | enabled | delinked |
-| `gemini-3.5-flash-lite` | enabled | delinked |
-| `gemini-4-hydrogen` | disabled until Mike chooses | delinked |
-| `gemini-4-neon` | disabled until Mike chooses | contribute (a Google Frontier Model) |
+| `POST /v1/chat/stream` | `"reasoning_effort": "low"` | HTTP 400 `unsupported_reasoning_effort`; the message lists the accepted values |
+| `POST /v1/chat/panel` | one string for all models, or `{"<model id>": "<level>"}` for some models | the same, before the panel token is used |
+| `POST /v1/chat/completions` | `reasoning_effort`, else `output_config.effort`, else `profile` | moved to the nearest accepted level (`max` on Carbon becomes HIGH) |
+
+The accepted values of each model are `capabilities.effort_levels` on `GET /v1/models`
+(shown when `capabilities.supports_effort` is true). The browser routes accept exactly
+that list for every backend. For Gemini the list is every level Google accepts. For
+Claude on Bedrock and GPT on Bedrock Mantle the list is the three profile values of the
+catalog; the mapping to the provider is the same as on `/v1/chat/completions`.
+`gemma-4-26b-vertex` is Gemma 4 26B hosted by Google (`gemma-4-26b-a4b-it-maas`), not
+the own-runner Gemma.
 
 Settings (environment):
 
@@ -82,6 +109,7 @@ Settings (environment):
 | `VERTEX_PROJECT_CACHE_OFF` | GCP project with `disableCache: true`. |
 | `VERTEX_PROVIDER_CACHE` | `on` (default) or `off`: selects the project for every call. `off` never falls back to the cache-on project. |
 | `VERTEX_LOCATION` | Default `global`. |
+| `VERTEX_SAFETY_ID_KEY` | Secret, 32 characters or more. With it, each request carries `labels.safety_identifier` = the first 32 hex characters of HMAC-SHA256(key, user id). Google gets a stable pseudonym, never the user id. Empty or shorter = no label is sent. |
 | `VERTEX_WIF_AUDIENCE`, `VERTEX_SERVICE_ACCOUNT` | Workload Identity Federation: the gateway's AWS role impersonates this service account. Both empty = Application Default Credentials (local development: `gcloud auth application-default login`). |
 
 There is no key file. On ECS the AWS credentials for the federation come from boto3
@@ -93,8 +121,15 @@ Maps grounding and every other Google-side tool are never sent. A tool call carr
 Gemini's thought signature as `extra_content.google.thought_signature`; send it back
 with the tool result (without it, the gateway sends Google's placeholder).
 
+The safety identifier is for Google's abuse monitoring: a policy action then hits
+one end user and not the full project. For a capability token the user id is the
+token `sub`. For a service token it is the client name, plus the `safety_identifier`
+or `user` field of the request when the client sends one (hashed, never copied).
+
 Model panel count: Vertex `countTokens`, method `vertex_count_tokens`
-(`vertex_count_tokens_calibrated` for Gemini 4: plus the catalog overhead).
+(`vertex_count_tokens_calibrated` for Gemini 4: plus the catalog overhead; the count
+is equal to the billed count on ASCII text and up to 5% above it on other text).
+`gemma-4-26b-vertex` has no Vertex count route: method `hf_tokenizer`.
 
 ## Local development
 

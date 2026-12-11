@@ -136,3 +136,132 @@ Vertex `countTokens` has no charge. Billed = `usageMetadata.promptTokenCount` of
 The gateway uses `count_fixed=29` and `count_per_message=5` for Hydrogen and Neon (method `vertex_count_tokens_calibrated`). Through the new code path, the count was equal to the billed count in 7 of 7 live calls.
 
 Limit of this calibration: text messages only, no tools. With a function declaration, countTokens gave 21 where Google billed 35 (`gemini-3.8-flash`) and 98 (`gemini-4-hydrogen`). The model panel sends no tools, so the panel count stays exact.
+
+## 8. Decisions and measurements of 2026-12-10 (second change)
+
+Mike decided (2026-12-10): enable `gemini-4-hydrogen` (RC Delinked) and `gemini-4-neon` (RC Contribute, a Google Frontier Model). Do not add `gemini-4-argon` or `gemini-4-carbon`. Send `safety_identifier`. Add Gemma 4 26B on Vertex. Set the thinking level by profile.
+
+### 8.1 Thinking level
+
+Source: `https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking` (read 2026-12-10). Gemini 3 and Gemini 4 use `thinking_level`. `thinking_budget` is for Gemini 2.5 only; Gemini 4 answers HTTP 400 for it.
+
+| Model | Accepted levels (documentation + live probe) | Google default | fast / balanced / deep |
+|---|---|---|---|
+| `gemini-3.8-flash` | LOW, MEDIUM, HIGH | MEDIUM | LOW / MEDIUM / HIGH |
+| `gemini-3.5-flash-lite` | MINIMAL, LOW, MEDIUM, HIGH | MINIMAL | MINIMAL / MINIMAL / HIGH |
+| `gemini-4-hydrogen` | LOW, MEDIUM, HIGH, XHIGH | HIGH | LOW / MEDIUM / HIGH |
+| `gemini-4-neon` | LOW, MEDIUM, HIGH, XHIGH | HIGH | LOW / MEDIUM / HIGH |
+
+Output tokens (answer + thinking) for the prompt "Reply with exactly these two words and nothing else: vertex ok", 3 calls for each profile, through the gateway code:
+
+| Model | fast | balanced | deep |
+|---|---|---|---|
+| `gemini-3.8-flash` | 2, 2, 2 | 100, 115, 95 | 139, 127, 96 |
+| `gemini-3.5-flash-lite` | 2, 2, 2 | 2, 2, 2 | 125, 133, 136 |
+| `gemini-4-hydrogen` | 24, 69, 33 | 46, 84, 39 | 29, 35, 37 |
+| `gemini-4-neon` | 45, 32, 40 | 97, 39, 52 | 98, 85, 100 |
+| `gemma-4-26b-vertex` | 3, 3, 3 | 3, 3, 3 | 3, 3, 3 |
+
+On this short prompt the Gemini 4 thinking amount changes more from call to call than from level to level.
+
+### 8.2 Count against billed input tokens (same text for each model)
+
+| Model | Method | 1 message | system + 3 messages | 5 messages, long text with "café" |
+|---|---|---|---|---|
+| `gemini-3.8-flash` | `vertex_count_tokens` | 12 = 12 | 14 = 14 | 385 = 385 |
+| `gemini-3.5-flash-lite` | `vertex_count_tokens` | 12 = 12 | 14 = 14 | 385 = 385 |
+| `gemini-4-hydrogen` | `vertex_count_tokens_calibrated` | 46 = 46 | 63 = 63 | count 439, billed 427 |
+| `gemini-4-neon` | `vertex_count_tokens_calibrated` | 46 = 46 | 63 = 63 | count 439, billed 427 |
+| `gemma-4-26b-vertex` | `hf_tokenizer` | 25 = 25 | 42 = 42 | 418 = 418 |
+
+Gemini 4, 9 text types in 1 message (count minus billed): prose 0, code 0, JSON 0, numbers 0, whitespace 0, 1 sentence with "café" +1, the same sentence 12 times +12, Japanese +6 (4.8%), accents and emoji +4 (2.1%). The count was never below the billed count. `gemini-3.8-flash` was exact on all 9.
+
+### 8.3 Gemma 4 26B on Vertex (`gemma-4-26b-a4b-it-maas`)
+
+Pages read 2026-12-10:
+
+- `https://docs.cloud.google.com/gemini/platform/models/maas/google` (model, location `global` only).
+- `https://docs.cloud.google.com/gemini/platform/models/maas/use-open-models` (data statement, implicit caching in Preview).
+- `https://docs.cloud.google.com/gemini/platform/resources/locations` (launch stage: "Gemma 4 26B A4B IT experimental").
+- `https://gemma.ai/resources/terms/` and `https://gemma.ai/resources/apache-2/` (Gemma 4 licence = Apache License 2.0; the Gemma Terms of Use are for older Gemma models).
+- `https://cloud.google.com/terms/service-terms` (last modified 2026-12-07), General Service Terms section 5 "Pre-GA Offerings Terms".
+- `https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring`.
+
+Findings:
+
+- Licence of the weights: Apache 2.0. It does not block resale or API use.
+- The endpoint is experimental. Pre-GA terms: "as is", no SLA, Google can change or stop it with no notice, no data processing terms, and "Customer should not use Pre-GA Offerings to process personal data".
+- The open-models page says that Google does not share prompts and responses with third parties and processes customer data only as instructed. It does not say that the Pre-GA rule is lifted for this model.
+- Abuse monitoring: Gemma is a Google model that is not a Frontier Model, so the standard rule applies (a flagged prompt can be logged for up to 90 days) -> RC Delinked.
+- Vertex `countTokens` answers 404. Billed input = Gemma 4 tokenizer tokens + 5 for each message + 8 (10 of 10 shapes exact).
+- The model call works on the cache-on project and on the cache-off project. Implicit caching for open models is a Preview feature that is on by default; its state on the cache-off project is not checked (CHECK).
+
+Result: the catalog entry `gemma-4-26b-vertex` exists and is DISABLED because of the Pre-GA personal-data rule. Mike decides.
+
+### 8.4 Safety identifier
+
+Source: the abuse-monitoring page, section "Pass an end-user safety identifier in API calls". The value goes in `labels.safety_identifier`: 1 to 63 characters of `[a-z0-9_-]`, no personal data. The gateway sends the first 32 hex characters of HMAC-SHA256(`VERTEX_SAFETY_ID_KEY`, user id). Google notes that a label key with more than 1,000 different values can be left out of cost reports; abuse attribution is not affected.
+
+## 9. Corrections of 2026-12-10 (third change)
+
+Mike corrected three decisions of section 8. This section replaces the matching text of sections 5 and 8.
+
+### 9.1 Roster
+
+Enabled: `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`. Not added: `gemini-4-argon`. Disabled: `gemma-4-26b-vertex` (section 8.3).
+
+`gemini-4-carbon`, live probe 2026-12-10:
+
+- Google accepts LOW, MEDIUM and HIGH. Google answers HTTP 400 for MINIMAL and for XHIGH ("Thinking level is unsupported").
+- Output tokens (answer + thinking), 3 calls: fast (LOW) 6, 6, 6; balanced (MEDIUM) 93, 97, 91; deep (HIGH) 175, 161, 165.
+- Count: billed = countTokens + 26 + 5 for each content. 1 message 43 = 43; system + 3 messages 60 = 60; 5 messages with "café": count 436, billed 427. Code, JSON, text with accents: equal. ASCII prose (8 sentences) and Japanese: count 5 above billed. The count was never below the billed count.
+- The model answers on the cache-on project and on the cache-off project.
+- Cost row: 4.00 input / 20.00 output / 0.20 cache read (USD for 1M tokens). The Google page gives no cache write price; the row uses 5.00 (1.25 x input, as the other Gemini 4 rows). Implicit caching has no write charge.
+
+### 9.2 Retention class: one rule for all Google models
+
+Mike (2026-12-10): a Frontier Model goes in the lowest class that the terms permit. Contract: online terms, no Cloud Master Agreement.
+
+Terms read on 2026-12-10:
+
+| Source | What the term says (paraphrase) |
+|---|---|
+| `https://docs.cloud.google.com/gemini/platform/models/safety/abuse-monitoring`, standard models | Automated classifiers check prompts. Google logs a flagged prompt for up to 90 days. Authorized Google employees can assess a flagged prompt. A customer with a Cloud Master Agreement (or the approved exception) has no prompt logging. |
+| The same page, Google Frontier Models (Service Specific Terms section 34) | Google logs every prompt and response for up to 30 days, inside the customer's environment, for automated abuse checks. Section 34 gives Google no right to human review. Human review of a flagged prompt applies only to a customer on the online terms, under the Google Cloud Terms of Service section 4.3 (the clause of the standard models). No training use. |
+| `https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html` | Mode `default`: AWS can keep content for safety and abuse prevention; the provider does not get it. Mode `aws_review`: content is kept for automated or human review by AWS; necessary for the Fable 5 family (kept up to 30 days, AWS can review any request). |
+
+Finding: the GEN-014 definitions do not decide the Google case. Section 3 of GEN-014 writes the classes in Bedrock words. On Bedrock, the line between `default` (RC Delinked) and `aws_review` (RC Contribute) is human review by the host. Google staff review of a flagged prompt applies to the standard models and to the Frontier Models in the same way. The only difference of a Frontier Model is the size of the automated log (all content for 30 days, not only flagged prompts for 90 days).
+
+Two readings give a consistent result:
+
+- Reading A (GEN-014 section 7.3 as written): the standard Gemini models are in RC Delinked with staff review of flagged prompts. The same rule puts the Frontier Models in RC Delinked.
+- Reading B (the Bedrock line, strict): staff review by the host = RC Contribute, as for Fable. Then all five Gemini models are RC Contribute, not only the Frontier Models.
+
+**Decision (Mike, 2026-12-10): reading A. All Gemini models are RC Delinked.** Follow-up outside this repository: add one sentence to GEN-014 section 3 that RC Delinked permits host staff review of flagged content. The catalog used reading A before the decision, because GEN-014 section 7.3 is a decision that Mike made and reading A gives the lowest class. Reading "standard = Delinked, Frontier = Contribute" has no support in the terms: the human review term is the same clause for the two groups.
+
+| Model | Class now (online terms) | Class with a Cloud Master Agreement |
+|---|---|---|
+| `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen` | RC Delinked | RC Zero (no prompt logging) |
+| `gemini-4-neon`, `gemini-4-carbon` | RC Delinked | RC Delinked (the 30-day log stays; no human review) |
+| `gemma-4-26b-vertex` (disabled) | RC Delinked | RC Zero by the standard rule; the Pre-GA terms must be checked again |
+
+Difference to tell users of RC Delinked: for Neon and Carbon, Google keeps every prompt and response for up to 30 days. For the other models, Google keeps only flagged prompts.
+
+Not read: the text of Service Specific Terms section 34 itself. The page `https://cloud.google.com/terms/service-terms` did not give that part to the reader tool. The abuse-monitoring page is the source of the section 34 statements.
+
+### 9.3 Thinking level that the user sets
+
+Field: `reasoning_effort` (the field that `/v1/chat/completions` already reads; not specific to Gemini).
+
+- `POST /v1/chat/stream`: a string. `POST /v1/chat/panel`: a string for all models, or an object model id -> level.
+- With no field: the profile default of the model (section 8.1).
+- Check: the value must be in `capabilities.effort_levels` of the model on `GET /v1/models`. If not: HTTP 400 `unsupported_reasoning_effort`, before the upstream call and before the panel token is used.
+- `/v1/chat/completions` (bots, OpenAI clients) keeps the old behaviour: the nearest accepted level, no error.
+
+State of the other backends:
+
+| Backend | Mapping of `reasoning_effort` | Missing |
+|---|---|---|
+| `bedrock` (Claude) | Present: `output_config.effort` (adaptive thinking). The browser routes now send the field. | The catalog has no list of the levels each Claude model accepts. `effort_levels` shows only the 3 profile values (for example low, high, xhigh), so `medium` and `max` are refused on the browser routes. |
+| `bedrock_mantle` (GPT) | Present: Responses `reasoning.effort`. The browser routes now send the field. | The same: only low, medium, high are listed; `none` and `xhigh` are not. |
+| runner, `openai_compat` | None. The field is refused (HTTP 400) on the browser routes because `supports_effort` is false. | A mapping for each engine. |

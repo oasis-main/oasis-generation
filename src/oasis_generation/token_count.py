@@ -97,9 +97,15 @@ def _claude_on_bedrock(entry: CatalogEntry) -> bool:
     return entry.provider == "anthropic" and entry.backend == "bedrock"
 
 
+def _vertex_server_count(entry: CatalogEntry) -> bool:
+    """Gemini on Vertex has countTokens. An open model that Google hosts there
+    (Gemma: countTokens answers 404) has a local tokenizer rule instead."""
+    return entry.backend == "vertex" and not entry.local_tokenizer
+
+
 def has_real_count(entry: CatalogEntry) -> bool:
     """A server count exists: Claude on Bedrock (CountTokens) or Gemini on Vertex (countTokens)."""
-    return _claude_on_bedrock(entry) or entry.backend == "vertex"
+    return _claude_on_bedrock(entry) or _vertex_server_count(entry)
 
 
 def count_route(entry: CatalogEntry) -> CatalogEntry:
@@ -226,7 +232,7 @@ def count_one(entry: CatalogEntry, messages: list, region: str,
               mantle_count: Callable[[str, dict], int] | None = None,
               vertex_target: Any = None) -> TokenCount:
     """The count for one model (sync: boto3 is sync). Raises CountUnavailable."""
-    if entry.backend == "vertex":
+    if _vertex_server_count(entry):
         return vertex_count(entry, messages, vertex_target)
     if not has_real_count(entry):
         return local_count(entry, messages)

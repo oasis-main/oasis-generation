@@ -310,6 +310,10 @@ class StreamRequest:
     messages: list[dict]
     tools: list[dict]
     client_request_id: str
+    # The thinking / reasoning level the user set, or None (the profile default
+    # of the model applies). Same field as /v1/chat/completions. main.py checks
+    # it against the model (CatalogEntry.effort_error) before the stream starts.
+    reasoning_effort: str | None = None
 
 
 def parse_body(body) -> StreamRequest:
@@ -325,7 +329,18 @@ def parse_body(body) -> StreamRequest:
             raise ApiError(400, "bad_request", f"each message needs a role in {list(_ROLES)}")
     if not isinstance(crid, str) or not crid or len(crid) > MAX_CLIENT_REQUEST_ID:
         raise ApiError(400, "bad_request", "client_request_id is required (a uuid)")
-    return StreamRequest(model, messages, _normalize_tools(body.get("tools")), crid)
+    return StreamRequest(model, messages, _normalize_tools(body.get("tools")), crid,
+                         parse_effort(body.get("reasoning_effort")))
+
+
+def parse_effort(value) -> str | None:
+    """`reasoning_effort` of a browser request: absent / null -> None, else a
+    short string. The per-model check is CatalogEntry.effort_error."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or len(value) > 16:
+        raise ApiError(400, "bad_request", "reasoning_effort must be a string, for example \"low\"")
+    return value
 
 
 # ---- upstream sources: OpenAI chunk dicts ----------------------------------------------
@@ -391,8 +406,11 @@ async def _openai_compatible_bytes(base_url: str, body: dict, headers: dict | No
         await client.aclose()
 
 
-def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings) -> AsyncIterator[dict]:
-    """Open the upstream call for `entry` and return its OpenAI chunk dicts."""
+def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings,
+                    subject: str | None = None) -> AsyncIterator[dict]:
+    """Open the upstream call for `entry` and return its OpenAI chunk dicts.
+    `subject` = the user id of the token; the vertex backend sends a keyed hash
+    of it as labels.safety_identifier (never the id)."""
     if entry.backend == "bedrock":
         return _chunks_from_sse(bedrock.stream(
             entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference))
@@ -404,7 +422,9 @@ def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings) -> Asyn
             tg = vertex.target(settings)
         except vertex.VertexNotConfigured:
             return _fail(UpstreamError(f"{entry.public_id}: provider not configured on the gateway"))
-        return _chunks_from_sse(vertex.stream(entry.upstream_id, body, tg, entry.public_id, entry.inference))
+        return _chunks_from_sse(vertex.stream(
+            entry.upstream_id, body, tg, entry.public_id, entry.inference,
+            safety_id=vertex.safety_identifier(settings, subject)))
     up = {**body, "model": entry.upstream_id}
     if entry.backend == "openai_compat":
         import os
@@ -591,7 +611,7 @@ def _estimate_tokens(chars: int) -> int:
 async def stream_session(
     *, rt: CapabilityRuntime, settings: Settings, entry: CatalogEntry, req: StreamRequest,
     claims: dict, request_id: str,
-    source_factory: Callable[[CatalogEntry, dict, Settings], AsyncIterator[dict]] = upstream_chunks,
+    source_factory: Callable[..., AsyncIterator[dict]] = upstream_chunks,
     frame_extra: dict | None = None, meter_extra: dict | None = None, release: bool = True,
     max_tokens: int | None = None, report: dict | None = None,
 ) -> AsyncIterator[bytes]:
@@ -610,6 +630,8 @@ async def stream_session(
         body["tools"] = req.tools
     if max_tokens is not None:
         body["max_tokens"] = int(max_tokens)
+    if req.reasoning_effort:
+        body["reasoning_effort"] = req.reasoning_effort
     tr = Translator()
     seq = 0
     status = "error"
@@ -624,7 +646,7 @@ async def stream_session(
     try:
         yield frame("start", model=entry.public_id, served_by=served_by)
         called = True
-        src = _guarded(source_factory(entry, body, settings))
+        src = _guarded(source_factory(entry, body, settings, subject=claims.get("sub")))
         try:
             async for chunk in src:
                 for event, data in tr.on_chunk(chunk):

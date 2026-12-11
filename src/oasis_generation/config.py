@@ -149,6 +149,10 @@ class Settings(BaseSettings):
     #             workloadIdentityPools/<pool>/providers/<provider>
     vertex_wif_audience: str = _env("VERTEX_WIF_AUDIENCE", "")
     vertex_service_account: str = _env("VERTEX_SERVICE_ACCOUNT", "")
+    # Key of the keyed hash that makes labels.safety_identifier (vertex.py). A
+    # secret of 32 characters or more, from Secrets Manager. Empty = no label is
+    # sent. A new key changes every pseudonym, so do not rotate it without need.
+    vertex_safety_id_key: SecretStr = _env("VERTEX_SAFETY_ID_KEY", SecretStr(""))
 
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 

@@ -89,6 +89,11 @@ class InferenceDefaults(BaseModel):
       ignores the request field). Set only where the model accepts it: Haiku
       5.5 takes it at low/medium/high and 400s at xhigh/max; Opus 5.5 and
       Sonnet 5.5 400 at every effort (claude-api model-migration notes).
+    thinking_levels:
+      Vertex backend only: the Gemini `thinking_level` values the model accepts,
+      lowest first (Google "Thinking" page + live probe, 2026-12-10). The
+      effort of the request or of the profile is sent as the nearest accepted
+      level (vertex._thinking_level). Empty = no thinking level is sent.
     """
 
     thinking: Literal["off", "adaptive", "native", "always_on"] = "native"
@@ -97,6 +102,7 @@ class InferenceDefaults(BaseModel):
     default_profile: str = "balanced"
     profiles: dict[str, Profile] = Field(default_factory=dict)
     thinking_off_max_effort: str | None = None
+    thinking_levels: tuple[str, ...] = ()
 
 
 def _adaptive_claude(deep_effort: str = "xhigh", thinking_off_max_effort: str | None = None) -> InferenceDefaults:
@@ -129,6 +135,27 @@ def _native_thinking(fast: int = 4096, balanced: int = 8192, deep: int = 16000) 
             "balanced": Profile(max_tokens=balanced),
             "deep": Profile(max_tokens=deep),
         },
+    )
+
+
+def _gemini_thinking(
+    levels: tuple[str, ...], fast: str, balanced: str, deep: str, *, sampling: bool = True,
+) -> InferenceDefaults:
+    """Inference policy for Gemini on Vertex AI: the profile sets the Gemini
+    `thinking_level` (Mike, 2026-12-10). Thinking tokens are billed as output
+    and count in max_tokens. `levels` = the values the model accepts, lowest
+    first. `sampling` False: Google ignores temperature and top_p on the model."""
+    return InferenceDefaults(
+        thinking="native",
+        allow_temperature=sampling,
+        allow_sampling=sampling,
+        default_profile="balanced",
+        profiles={
+            "fast": Profile(effort=fast, max_tokens=4096),
+            "balanced": Profile(effort=balanced, max_tokens=8192),
+            "deep": Profile(effort=deep, max_tokens=16000),
+        },
+        thinking_levels=levels,
     )
 
 
@@ -173,6 +200,18 @@ class CatalogEntry(BaseModel):
     min_class: RetentionClass | None = None
     notes: str = ""
 
+    def effort_error(self, value) -> str | None:
+        """Check a reasoning_effort that a user set (browser chat and panel
+        routes). None = accepted. Else the reason. The accepted values are the
+        `effort_levels` of capabilities(), which /v1/models gives to the
+        interface; a model with no effort control accepts no value."""
+        levels = self.capabilities()["effort_levels"] if self.capabilities()["supports_effort"] else []
+        if not levels:
+            return f"{self.public_id} has no reasoning_effort control"
+        if not isinstance(value, str) or value not in levels:
+            return f"reasoning_effort for {self.public_id} must be one of {levels}"
+        return None
+
     def capabilities(self) -> dict:
         """Per-model capability descriptor surfaced on /v1/models (design §7.7).
 
@@ -207,13 +246,17 @@ class CatalogEntry(BaseModel):
         for prof in inf.profiles.values():
             if prof.effort and prof.effort not in effort_levels:
                 effort_levels.append(prof.effort)
+        # Gemini on Vertex: the effort is the thinking level, and the choices
+        # are every level the model accepts (not only the three profile values).
+        if inf.thinking_levels:
+            effort_levels = list(inf.thinking_levels)
         ceilings = [prof.max_tokens for prof in inf.profiles.values()]
         return {
             # Gateway-controllable extended thinking (adaptive). Native thinking
             # (intrinsic to the engine) is not exposed as a user control.
             "supports_thinking": inf.thinking == "adaptive",
             "thinking_forced": inf.thinking == "always_on",
-            "supports_effort": thinking_on and bool(effort_levels),
+            "supports_effort": (thinking_on or bool(inf.thinking_levels)) and bool(effort_levels),
             "effort_levels": effort_levels,
             # A caller may send thinking={"type":"disabled"} (with effort at or
             # below thinking_off_max_effort). Only adaptive models qualify.
@@ -673,17 +716,40 @@ CATALOG: list[CatalogEntry] = [
         "not established — see the luna note.",
     ),
     # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
-    # Mike, 2026-12-10: gemini-3.8-flash and gemini-3.5-flash-lite go on the
-    # roster; Gemini 4 after the price comparison
-    # (.swarm/GEMINI_VERTEX_PRICE_COMPARISON.md). Every entry was called on the
-    # cache-on project at location "global" on 2026-12-10 (hello@ user
-    # credentials; the WIF path is not applied yet).
+    # Roster (Mike, 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,
+    # gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon. Not gemini-4-argon
+    # (deprecated). Prices: .swarm/GEMINI_VERTEX_PRICE_COMPARISON.md.
+    # Live on dev through Workload Identity Federation since 2026-12-10.
     #
-    # Class: Google has no Cloud Master Agreement with us, so Google can log a
-    # flagged prompt for up to 90 days (standard models) -> RC Delinked. The
-    # "Google Frontier Models" (Gemini 4 Neon, Gemini 4 Carbon) log every prompt
-    # and response for up to 30 days, with human review of flagged prompts for a
-    # customer on the online terms -> marked "contribute" until Mike decides.
+    # Class: ONE rule for all Google models (Mike, 2026-12-10: each model goes
+    # in the lowest class its terms permit). Contract today: online terms, no
+    # Cloud Master Agreement. Google abuse-monitoring page, read 2026-12-10:
+    #   - standard models: Google logs a FLAGGED prompt for up to 90 days;
+    #   - Google Frontier Models (Gemini 4 Neon, Gemini 4 Carbon): Google logs
+    #     EVERY prompt and response for up to 30 days, automated processing;
+    #   - for both groups, authorized Google staff can assess a flagged prompt
+    #     (Google Cloud Terms of Service section 4.3). The Frontier terms add
+    #     no human review of their own.
+    # No content goes to a third party and none is used for training. GEN-014
+    # section 7.3 puts standard Gemini in RC Delinked with that staff review of
+    # flagged prompts. The Frontier Models have the same review term, so the
+    # same rule gives them RC Delinked. The difference (all content kept 30
+    # days, not only flagged content) is inside "the host keeps content for
+    # abuse checks". With a Cloud Master Agreement: standard -> RC Zero,
+    # Frontier -> RC Delinked (the 30-day log stays, no human review).
+    # DECIDED (Mike, 2026-12-10): all Gemini models are RC Delinked. The strict
+    # reading of the Bedrock boundary (staff review = RC Contribute, as for
+    # Fable) was the other option; it would move all five models together.
+    #
+    # Thinking level by profile (Mike, 2026-12-10): fast / balanced / deep set
+    # the Gemini `thinking_level`; an explicit reasoning_effort wins (the user
+    # sets it in the interface or through the API). The values
+    # each model accepts were probed live on 2026-12-10 (a value outside the
+    # list gets HTTP 400 from Google). Output tokens of a 2-word answer, thinking
+    # included: see the notes of each entry.
+    #
+    # Each request carries labels.safety_identifier when VERTEX_SAFETY_ID_KEY is
+    # set (vertex.safety_identifier: a keyed hash of the user id, never the id).
     #
     # Served only when a Vertex project is configured (vertex.configured): with
     # no VERTEX_PROJECT_CACHE_ON these entries are not listed and answer 404.
@@ -698,11 +764,13 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         backend="vertex",
         min_class="delinked",
-        inference=_native_thinking(),
+        # Accepts LOW / MEDIUM / HIGH (Google default MEDIUM). LOW gave no
+        # thinking tokens on a short prompt; MEDIUM about 90; HIGH about 120.
+        inference=_gemini_thinking(("low", "medium", "high"), "low", "medium", "high"),
         notes="Google Gemini 3.8 Flash on Vertex AI. Context 1,048,576, output 65,536. "
-        "Thinking is on by default (level MEDIUM) and its tokens count in max_tokens "
-        "and are billed as output; no thinking level is injected yet. Vertex "
-        "countTokens equals the billed promptTokenCount (4 of 4 shapes, 2026-12-10).",
+        "Thinking level by profile: fast=LOW, balanced=MEDIUM (the Google default), "
+        "deep=HIGH. Thinking tokens count in max_tokens and are billed as output. Vertex "
+        "countTokens equals the billed promptTokenCount (2026-12-10).",
     ),
     CatalogEntry(
         public_id="gemini-3.5-flash-lite",
@@ -712,50 +780,114 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         backend="vertex",
         min_class="delinked",
-        # Google ignores temperature/top_p on this model and answers an error
-        # for frequency/presence penalties (never sent).
-        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
+        # Accepts MINIMAL / LOW / MEDIUM / HIGH (Google default MINIMAL). LOW
+        # already adds about 100 thinking tokens to a 2-token answer, so
+        # balanced keeps the Google default. Google ignores temperature/top_p on
+        # this model and answers an error for frequency/presence penalties
+        # (never sent).
+        inference=_gemini_thinking(("minimal", "low", "medium", "high"), "minimal", "minimal", "high",
+                                   sampling=False),
         notes="Google Gemini 3.5 Flash-Lite on Vertex AI. Context 1,048,576, output 65,536. "
-        "Minimal thinking by default. A request whose last turn is an assistant turn "
-        "gets an error from Google. Vertex countTokens equals the billed "
-        "promptTokenCount (4 of 4 shapes, 2026-12-10).",
+        "Thinking level by profile: fast=MINIMAL, balanced=MINIMAL (the Google default), "
+        "deep=HIGH. A request whose last turn is an assistant turn gets an error from "
+        "Google. Vertex countTokens equals the billed promptTokenCount (2026-12-10).",
     ),
     CatalogEntry(
         public_id="gemini-4-hydrogen",
         provider="google",
         upstream_id="gemini-4-hydrogen",
         tier="vertex",
-        enabled=False,
+        enabled=True,
         backend="vertex",
         min_class="delinked",
-        # Billed promptTokenCount = countTokens + 29 + 5 per content (7 of 7
-        # shapes, 2026-12-10: 1, 3 and 5 turns, with and without a system
-        # instruction, 2 parts in one turn).
+        # Billed promptTokenCount = countTokens + 29 + 5 per content (2026-12-10:
+        # 1, 3 and 5 turns, with and without a system instruction, 2 parts in
+        # one turn). Exact on ASCII text (prose, code, JSON, numbers). On text
+        # with accents, emoji or Japanese, countTokens is 1 to 5% ABOVE the
+        # billed count (9 text types, 2026-12-10), never below it.
         count_fixed=29,
         count_per_message=5,
-        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
-        notes="Google Gemini 4 Hydrogen on Vertex AI. DISABLED until Mike chooses the Gemini 4 "
-        "roster. Not a Google Frontier Model (abuse-monitoring page, 2026-12-10). Context "
-        "1,048,576 (input and output together), 65,536 output for one segment. Thinking "
-        "level HIGH by default; sampling parameters are ignored by Google.",
+        # Accepts LOW / MEDIUM / HIGH / XHIGH (Google default HIGH); MINIMAL = 400.
+        # XHIGH only on an explicit reasoning_effort xhigh or max.
+        inference=_gemini_thinking(("low", "medium", "high", "xhigh"), "low", "medium", "high",
+                                   sampling=False),
+        notes="Google Gemini 4 Hydrogen on Vertex AI. Enabled 2026-12-10 (Mike). Not a Google "
+        "Frontier Model (abuse-monitoring page, 2026-12-10) -> RC Delinked like Gemini 3.x. "
+        "Context 1,048,576 (input and output together), 65,536 output for one segment. "
+        "Thinking level by profile: fast=LOW, balanced=MEDIUM, deep=HIGH (the Google "
+        "default); sampling parameters are ignored by Google.",
     ),
     CatalogEntry(
         public_id="gemini-4-neon",
         provider="google",
         upstream_id="gemini-4-neon",
         tier="vertex",
-        enabled=False,
+        enabled=True,
         backend="vertex",
-        min_class="contribute",
-        # Same overhead as Hydrogen (4 of 4 shapes, 2026-12-10).
+        # A Google Frontier Model: Google logs every prompt and response for
+        # up to 30 days. RC Delinked by the one rule above (same staff-review
+        # term as the standard Gemini models).
+        min_class="delinked",
+        # Same overhead as Hydrogen (2026-12-10).
         count_fixed=29,
         count_per_message=5,
-        inference=_native_thinking().model_copy(update={"allow_temperature": False, "allow_sampling": False}),
-        notes="Google Gemini 4 Neon on Vertex AI. DISABLED until Mike chooses the Gemini 4 "
-        "roster AND the class. A Google Frontier Model: Google logs every prompt and "
-        "response for up to 30 days and can review flagged prompts (no Cloud Master "
-        "Agreement). That is more than RC Delinked allows, so the class here is "
-        "'contribute' until Mike decides.",
+        inference=_gemini_thinking(("low", "medium", "high", "xhigh"), "low", "medium", "high",
+                                   sampling=False),
+        notes="Google Gemini 4 Neon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
+        "Model: Google logs every prompt and response for up to 30 days (automated abuse "
+        "checks) and, on the online terms, staff can assess a flagged prompt, as for "
+        "the standard Gemini models. RC Delinked by the same rule as those models. "
+        "Thinking level by profile: fast=LOW, balanced=MEDIUM, deep=HIGH (the Google default).",
+    ),
+    CatalogEntry(
+        public_id="gemini-4-carbon",
+        provider="google",
+        upstream_id="gemini-4-carbon",
+        tier="vertex",
+        enabled=True,
+        backend="vertex",
+        # A Google Frontier Model, same terms and same class rule as Neon.
+        min_class="delinked",
+        # Billed promptTokenCount = countTokens + 26 + 5 per content (2026-12-10).
+        count_fixed=26,
+        count_per_message=5,
+        # Accepts LOW / MEDIUM / HIGH (Google default MEDIUM). No XHIGH, no MINIMAL.
+        inference=_gemini_thinking(("low", "medium", "high"), "low", "medium", "high",
+                                   sampling=False),
+        notes="Google Gemini 4 Carbon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
+        "Model (same logging terms as Neon), RC Delinked by the same rule. Thinking level "
+        "by profile: fast=LOW, balanced=MEDIUM (the Google default), deep=HIGH. Requests "
+        "for the deprecated gemini-4-argon go to this model at Google from 2026-12-15; "
+        "the gateway has no argon entry.",
+    ),
+    CatalogEntry(
+        # The name says "vertex": this is Gemma hosted by Google, not the
+        # own-runner gemma-4-12b-* / gemma-4-31b-it entries above.
+        public_id="gemma-4-26b-vertex",
+        provider="google",
+        upstream_id="gemma-4-26b-a4b-it-maas",
+        tier="vertex",
+        # DISABLED on purpose. Google lists this endpoint as "experimental"
+        # (Gemini platform "Deployments and endpoints" page, 2026-12-10). The
+        # Pre-GA Offerings Terms then apply (Service Specific Terms, General
+        # Service Terms section 5, last modified 2026-12-07): no data
+        # processing terms, "Customer should not use Pre-GA Offerings to process
+        # personal data", no SLA, and Google can stop the offering with no
+        # notice. Chat prompts hold personal data. Mike decides; to enable, set
+        # enabled=True (everything else is in place and was tested live).
+        enabled=False,
+        backend="vertex",
+        min_class="delinked",
+        # Vertex countTokens answers 404 for this model. Billed promptTokenCount
+        # = Gemma 4 tokenizer tokens of the text + 5 per message + 8 (7 of 7
+        # shapes exact, 2026-12-10). Method "hf_tokenizer".
+        local_tokenizer="gemma-4-vertex",
+        inference=_native_thinking(),
+        notes="Google Gemma 4 26B A4B IT, hosted by Google on Vertex AI (model as a service, "
+        "location global only). NOT the own-runner Gemma. DISABLED: the endpoint is "
+        "experimental (Pre-GA terms: no data processing terms, no personal data). Weights "
+        "licence Apache 2.0. Context 262,144. No thinking tokens; a thinking level is "
+        "accepted and ignored. Input count: local Gemma 4 tokenizer + 5 per message + 8.",
     ),
     # ---- Direct OpenAI-compatible providers (openai_compat backend) --------
     # Template, disabled: enable + set the api_key_env var to route real GPT

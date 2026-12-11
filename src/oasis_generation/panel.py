@@ -48,7 +48,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import anyio
 
@@ -117,6 +117,25 @@ class PanelRequest:
     models: list[str]
     messages: list[dict]
     client_request_id: str
+    # model id -> the reasoning_effort the user set for it. A model that is not
+    # a key runs at its profile default.
+    reasoning_effort: dict[str, str] = field(default_factory=dict)
+
+
+def parse_efforts(value, models: list[str], ApiError) -> dict[str, str]:
+    """`reasoning_effort` of a panel: one string (the same level for every
+    model; every model must accept it) or an object {model id: level} for
+    some of the models."""
+    from .browser_stream import parse_effort
+
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        if not set(value) <= set(models):
+            raise ApiError(400, "bad_request", "reasoning_effort names a model that is not in the panel")
+        return {m: lv for m, v in value.items() if (lv := parse_effort(v)) is not None}
+    level = parse_effort(value)
+    return {m: level for m in models}
 
 
 def parse_body(body, ApiError) -> PanelRequest:
@@ -136,7 +155,8 @@ def parse_body(body, ApiError) -> PanelRequest:
             raise ApiError(400, "bad_request", f"each message needs a role in {list(_ROLES)}")
     if not isinstance(crid, str) or not crid or len(crid) > MAX_CLIENT_REQUEST_ID:
         raise ApiError(400, "bad_request", "client_request_id is required (a uuid)")
-    return PanelRequest(list(models), messages, crid)
+    return PanelRequest(list(models), messages, crid,
+                        parse_efforts(body.get("reasoning_effort"), list(models), ApiError))
 
 
 def check_grant(claims: dict, req: PanelRequest, ApiError) -> None:
@@ -226,7 +246,8 @@ async def panel_session(
                     mx.update(attempt=attempt, retried_after=retried_after)
                 gen = stream_session(
                     rt=rt, settings=settings, entry=e,
-                    req=StreamRequest(e.public_id, req.messages, [], req.client_request_id),
+                    req=StreamRequest(e.public_id, req.messages, [], req.client_request_id,
+                                      req.reasoning_effort.get(e.public_id)),
                     claims=claims, request_id=rid, release=False, frame_extra=fx, meter_extra=mx,
                     max_tokens=max_tokens[e.public_id], report=report,
                 )

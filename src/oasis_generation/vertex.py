@@ -57,6 +57,8 @@ import binascii
 import json
 import logging
 import os
+import hashlib
+import hmac
 import re
 import threading
 import time
@@ -80,6 +82,90 @@ SKIP_SIGNATURE = b"skip_thought_signature_validator"
 # The only tool key this backend may send. See "Grounding" above.
 _ALLOWED_TOOL_KEYS = frozenset({"function_declarations"})
 _DATA_URI_RE = re.compile(r"^data:(image/(?:png|jpe?g|gif|webp|heic|heif));base64,(.+)$", re.IGNORECASE | re.DOTALL)
+
+
+# ---- safety identifier ----------------------------------------------------------------
+
+# Google "Abuse monitoring" page, "Pass an end-user safety identifier in API
+# calls" (read 2026-12-10): labels.safety_identifier, 1 to 63 characters of
+# [a-z0-9_-], no personal data. With it, a policy action hits one end user and
+# not the whole project.
+SAFETY_LABEL = "safety_identifier"
+_SAFETY_DOMAIN = b"oasis-generation/vertex-safety-identifier/v1\0"
+_SAFETY_KEY_MIN = 32
+_safety_key_warned = False
+
+
+def safety_identifier(settings: "Settings", subject: str | None) -> str | None:
+    """A stable pseudonym of `subject` (a user id, or "svc:<client>") for Google.
+
+    HMAC-SHA256 of the subject with the gateway key VERTEX_SAFETY_ID_KEY, first
+    32 hex characters (128 bits). Without the key Google cannot go from the
+    value to the subject, and cannot test a guessed subject. The raw subject is
+    never sent. No key, a key under 32 characters, or no subject -> None: the
+    request goes out with no label (fail closed to "no label")."""
+    global _safety_key_warned
+    key = settings.vertex_safety_id_key.get_secret_value().strip()
+    if not subject or len(key) < _SAFETY_KEY_MIN:
+        if key and not _safety_key_warned:
+            _safety_key_warned = True
+            logger.warning("VERTEX_SAFETY_ID_KEY is under %d characters: no safety_identifier is sent", _SAFETY_KEY_MIN)
+        return None
+    return hmac.new(key.encode(), _SAFETY_DOMAIN + subject.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def service_subject(client: str, body: dict) -> str:
+    """The subject of a service-token call: the client name, plus the end user
+    the client names in `safety_identifier` or `user` (OpenAI fields), so a
+    client with many end users gets one pseudonym for each. The value is only
+    hashed (safety_identifier above); it is never sent to Google as it is."""
+    for field in ("safety_identifier", "user"):
+        end_user = body.get(field)
+        if isinstance(end_user, str) and end_user.strip():
+            return f"svc:{client}:{end_user.strip()}"
+    return f"svc:{client}"
+
+
+# ---- thinking level -------------------------------------------------------------------
+
+_LEVEL_ORDER = ("minimal", "low", "medium", "high", "xhigh")
+# reasoning_effort / output_config.effort values -> the level asked for.
+_LEVEL_OF_EFFORT = {"none": "minimal", "minimal": "minimal", "low": "low", "medium": "medium",
+                    "high": "high", "xhigh": "xhigh", "max": "xhigh"}
+
+
+def _thinking_level(body: dict, defaults: "InferenceDefaults | None") -> str | None:
+    """The Gemini `thinking_level` for one request, or None (send nothing).
+
+    Explicit reasoning_effort (else output_config.effort) > the selected
+    profile > the default profile. The wanted level is moved to the nearest
+    level the model accepts: the next higher one when it exists, else the
+    highest (a level outside the list gets HTTP 400 from Google). Gemini 3 and
+    Gemini 4 take `thinking_level`; `thinking_budget` (Gemini 2.5) is never sent."""
+    levels = tuple(defaults.thinking_levels) if defaults else ()
+    if not levels:
+        return None
+    wanted: str | None = None
+    asked = body.get("reasoning_effort")
+    if not asked:
+        oc = body.get("output_config")
+        asked = oc.get("effort") if isinstance(oc, dict) else None
+    if asked:
+        wanted = _LEVEL_OF_EFFORT.get(str(asked).lower())
+    if wanted is None and defaults.profiles:
+        prof = defaults.profiles.get(body.get("profile") or defaults.default_profile) \
+            or defaults.profiles.get(defaults.default_profile)
+        wanted = _LEVEL_OF_EFFORT.get((prof.effort or "").lower()) if prof else None
+    if wanted is None:
+        return None
+    rank = _LEVEL_ORDER.index(wanted)
+    accepted = sorted((lv for lv in levels if lv in _LEVEL_ORDER), key=_LEVEL_ORDER.index)
+    if not accepted:
+        return None
+    for lv in accepted:
+        if _LEVEL_ORDER.index(lv) >= rank:
+            return lv.upper()
+    return accepted[-1].upper()
 
 
 class VertexNotConfigured(Exception):
@@ -290,13 +376,19 @@ def _check_tools(config: dict) -> None:
             raise ValueError(f"vertex: tool type not allowed: {sorted(bad)}")
 
 
-def openai_to_genai(body: dict, defaults: "InferenceDefaults | None" = None) -> tuple[list[dict], dict]:
+def openai_to_genai(
+    body: dict, defaults: "InferenceDefaults | None" = None, safety_id: str | None = None,
+) -> tuple[list[dict], dict]:
     """OpenAI chat-completions body -> (Gemini contents, GenerateContentConfig dict).
 
     system/developer -> system_instruction; user -> role "user"; assistant ->
     role "model" (text and function calls); role "tool" -> a function_response
     part in a user content. Neighbouring contents of one role are merged (the
     responses to parallel calls must be in one content).
+
+    `safety_id` (safety_identifier(): already a pseudonym) goes out as
+    labels.safety_identifier. A `safety_identifier` or `user` field of the body
+    is never copied to the request.
     """
     system: list[str] = []
     contents: list[dict] = []
@@ -344,6 +436,11 @@ def openai_to_genai(body: dict, defaults: "InferenceDefaults | None" = None) -> 
 
     _thinking, _effort, max_tokens, allow_temp, allow_samp = _resolve_inference(body, defaults)
     config: dict[str, Any] = {"max_output_tokens": max_tokens}
+    level = _thinking_level(body, defaults)
+    if level:
+        config["thinking_config"] = {"thinking_level": level}
+    if safety_id:
+        config["labels"] = {SAFETY_LABEL: safety_id}
     if system:
         config["system_instruction"] = "\n\n".join(system)
     if body.get("temperature") is not None and allow_temp:
@@ -496,9 +593,10 @@ def _log_outcome(model_id: str, public_id: str, reader: _Reader, streamed: bool)
 async def complete(
     model_id: str, body: dict, tg: Target, public_id: str,
     defaults: "InferenceDefaults | None" = None,
+    safety_id: str | None = None,
 ) -> dict:
     """Non-streaming completion as an OpenAI chat.completion object."""
-    contents, config = openai_to_genai(body, defaults)
+    contents, config = openai_to_genai(body, defaults, safety_id)
     try:
         resp = await _client(tg).aio.models.generate_content(model=model_id, contents=contents, config=config)
     except Exception:
@@ -549,6 +647,7 @@ async def stream(
     model_id: str, body: dict, tg: Target, public_id: str,
     defaults: "InferenceDefaults | None" = None,
     outcome: dict | None = None,
+    safety_id: str | None = None,
 ) -> AsyncIterator[bytes]:
     """Streaming completion as OpenAI SSE chunks (same contract as bedrock.stream).
 
@@ -584,7 +683,7 @@ async def stream(
     failed = False
     upstream = None
     try:
-        contents, config = openai_to_genai(body, defaults)
+        contents, config = openai_to_genai(body, defaults, safety_id)
         upstream = await _client(tg).aio.models.generate_content_stream(
             model=model_id, contents=contents, config=config)
         async for resp in upstream:

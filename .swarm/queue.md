@@ -12,6 +12,21 @@ stay in oasis-x `.swarm/queue.md` under ORG numbers; see
 
 ## Active
 
+- [ ] [GEN-015] [WRITTEN · claude-code 2026-12-10 · branch claude/prod-model-allowlist · NOT deployed] MODEL_ALLOWLIST: a deployment serves only the named models
+      priority: high | project: O-X AI prod beta | division: GEN
+      cross-ref: oasis-x .swarm/OX_AI_PAT_READINESS.md; oasis-cloud-admin ADM-074 (prod gateway env)
+      Why: the prod gateway would list every enabled model. The prod account has model agreements for the
+        Claude models only (D5), and the tester page says "Claude models only". A listed model that always
+        fails is a fault for a paying tester.
+      Built: catalog.py reads MODEL_ALLOWLIST (comma list of public IDs) in enabled_models() and resolve().
+        Empty or not set = no change. The list can only remove models. allowlist_problems() names an unknown
+        ID and a missing count_with sister.
+      Evidence (2026-12-10): tests/test_model_allowlist.py 6 passed; suite 835 passed, 9 skipped
+        (tests/test_vertex.py not run: the venv has no google library).
+      Note: oasis-generation PR #26 (open) changes other parts of catalog.py; the two functions are not in
+        its diff.
+      Next: Mike merges; ADM-074 sets MODEL_ALLOWLIST on the prod gateway; check GET /v1/models in prod.
+
 - [ ] [GEN-001] [OPEN] Provider spike: Scaleway L40S stop/start lifecycle + vLLM tier-S bring-up
       priority: high | project: infra | division: GEN
       notes: Scaleway account under hello@oasis-x.io (admin decision 2026-07-12).

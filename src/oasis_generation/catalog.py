@@ -848,8 +848,14 @@ CATALOG: list[CatalogEntry] = [
         backend="vertex",
         # A Google Frontier Model, same terms and same class rule as Neon.
         min_class="delinked",
-        # Billed promptTokenCount = countTokens + 26 + 5 per content (2026-12-10).
-        count_fixed=26,
+        # Billed promptTokenCount = countTokens + 29 + 5 per content, the same as
+        # Hydrogen and Neon (2026-12-13: 13 of 13 shapes exact on the 2 projects:
+        # short, medium, long, code, system instruction, 3 / 5 / 7 turns).
+        # The value was 26 on 2026-12-10; from 2026-12-11 Google billed 3 more
+        # (dev: count 37, billed 40). A count BELOW the billed value is the
+        # unsafe direction for the panel cap: calibrate again if Google changes
+        # the model (tests/test_vertex.py holds the value).
+        count_fixed=29,
         count_per_message=5,
         # Accepts LOW / MEDIUM / HIGH (Google default MEDIUM). No XHIGH, no MINIMAL.
         inference=_gemini_thinking(("low", "medium", "high"), "low", "medium", "high",

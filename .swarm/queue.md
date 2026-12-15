@@ -183,7 +183,11 @@ stay in oasis-x `.swarm/queue.md` under ORG numbers; see
              recommendation: ECS Fargate eu-central-1 for customers, Mac kept for the fleet).
              Code first, no infra: route table + hot reload + X-Oasis-Route, BYOK registry
              + conformance run + SSRF guard, /v1/x/decide + /v1/gate.
-             Pin vllm/vllm-openai by digest before any box runs it (Dockerfile.runner uses :latest).
+             DONE 2026-12-15 (claude/vllm-runner-prefix-cache): Dockerfile.runner pinned to
+             vllm/vllm-openai:v0.35.0@sha256:626d4b15...; start command is `vllm serve`
+             (the api_server module goes away in v0.37); --enable-prefix-caching and
+             --enable-prompt-tokens-details always set, so runner cache hits reach the
+             usage ledger. Not run on a GPU yet: check the first boot log for both options.
 
 - [/] [GEN-007] [PHASE 0 LIVE 2026-10-07 · audit pass 1 DONE] Decision models: audit queue, fine-tune, placement
       priority: medium | project: decision-models | division: GEN

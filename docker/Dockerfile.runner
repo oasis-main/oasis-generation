@@ -2,15 +2,39 @@
 # Weights are mounted at /models from a persistent block volume, never baked
 # in: images stay pullable in seconds and survive instance stop/start on the
 # EU cloud (Scaleway scratch NVMe is ERASED on full stop — block volume only).
-FROM vllm/vllm-openai:latest
+#
+# Pinned by tag AND digest (GEN-008). `latest` changed under us on every vLLM
+# release; a digest pin means a rebuild gives the same engine. To upgrade:
+# read the release notes, check that both cache options below still exist,
+# then replace the tag and the digest together.
+#   v0.35.0 = 2026-12-09, digest read from Docker Hub 2026-12-15.
+FROM vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56
 
 # MODEL_PATH and SERVED_NAME are injected by the wake controller / compose.
 ENV MODEL_PATH=/models/current \
     SERVED_NAME=gemma-4-12b-it
 
+# Prompt cache (vLLM "automatic prefix caching"):
+#   --enable-prefix-caching        reuse the GPU KV cache when a new prompt
+#       starts with the same tokens as an earlier one. vLLM turns this on by
+#       default for most models; we set it so it does not depend on a default.
+#       The cache lives in GPU memory only: it is lost on restart or idle stop
+#       and old entries are evicted when memory fills. It saves GPU time and
+#       latency, not a per-token charge (the box is billed per GPU hour).
+#   --enable-prompt-tokens-details report usage.prompt_tokens_details
+#       .cached_tokens. Without it the gateway ledger shows 0 cached tokens
+#       for runner calls even when the cache works (main.py reads this field).
+# Tenant isolation: one runner per customer (terraform generation-instance),
+# so no customer shares a cache with another. If one runner ever serves
+# several customers, the gateway must send a per-tenant `cache_salt` with each
+# request; without it, reply timing can reveal another tenant's prompt prefix.
+#
+# `vllm serve` replaces `python -m vllm.entrypoints.openai.api_server`, which
+# vLLM v0.35 marks deprecated and plans to remove in v0.37.
 ENTRYPOINT ["/bin/sh", "-c", \
-  "exec python3 -m vllm.entrypoints.openai.api_server \
-     --model ${MODEL_PATH} \
+  "exec vllm serve ${MODEL_PATH} \
      --served-model-name ${SERVED_NAME} \
      --host 0.0.0.0 --port 8000 \
+     --enable-prefix-caching \
+     --enable-prompt-tokens-details \
      ${VLLM_EXTRA_ARGS:-}"]

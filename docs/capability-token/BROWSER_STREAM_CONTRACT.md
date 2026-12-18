@@ -76,13 +76,15 @@ Order of calls (input count, Mike 2026-12-09):
    - Models with no server count route (dev probe 2026-12-09: CountTokens "doesn't support counting tokens",
      mantle `/openai/v1/responses/input_tokens` HTTP 405) are counted in the gateway (`local_tokens.py`). The
      count is the text tokens of the messages plus a chat overhead chosen from the billed `inputTokens`:
-     - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-5.6-*. o200k_base + 6 per message + 2.
+     - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-6.2-*, gpt-6.3-*, gpt-5.6-*. o200k_base + 6 per message + 2.
      - `hf_tokenizer`: glm-5 (zai-org/GLM-5), gemma-4-12b-* (google/gemma-4-12b-it).
        Tokens + 4 per message + 4.
      - `tokenizer_approx`: nova-micro, nova-2-lite (no public tokenizer). ceil(o200k x 1.2) + 8 per message + 64.
      A system message counts as a message. The tokenizer files are in the image (pinned revision + SHA-256);
      the gateway never fetches one at request time.
-   - `estimate`: the last fall back: a model with no local tokenizer, a tokenizer file missing from the image,
+   - `estimate`: the last fall back: a model with no local tokenizer (the open-weight Bedrock models added
+     2026-12-18: grok-4.7, kimi-k3.1, deepseek-v3.2, minimax-m2.5, mistral-large-3, devstral-2, qwen3-*,
+     nemotron-super-3, gemma-3-27b, gpt-oss-120b), a tokenizer file missing from the image,
      or a message part that is not text. JSON characters of `messages` / 4, rounded up, x 1.25 + 1,000. A
      labeled upper bound in practice, not a count. These models never had a server count, so a local fault
      gives the estimate, not a 503.

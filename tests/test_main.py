@@ -32,9 +32,10 @@ def test_models_lists_only_enabled():
     assert "claude-opus-4-8" in ids
     assert "claude-sonnet-5" in ids
     assert "glm-5" in ids
-    # Roster trim: these were removed 2026-07-24 and stay gone.
-    for removed in ("gpt-oss-120b", "deepseek-v3.2", "llama-4-maverick"):
-        assert removed not in ids
+    # Roster trim: removed 2026-07-24. gpt-oss-120b and deepseek-v3.2 came back
+    # 2026-12-18 (prod probe under account mode `none`); llama-4-maverick stays gone.
+    assert "llama-4-maverick" not in ids
+    assert "gpt-oss-120b" in ids and "deepseek-v3.2" in ids
     # claude-sonnet-4-6 and claude-haiku-4-5 came back with the cheaper tier
     # (47fc573, 2026-08-30) and are served from Bedrock (ADM-053).
     assert "claude-sonnet-4-6" in ids

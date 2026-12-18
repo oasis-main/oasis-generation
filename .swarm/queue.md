@@ -29,6 +29,14 @@ stay in oasis-x `.swarm/queue.md` under ORG numbers; see
         own-runner Gemma fine-tunes; delinked = GPT-5.6 sol/luna/terra, gpt-6-astra, gpt-6.1-sol, all Gemini.
         None (class_unknown when enforced) = claude-sonnet-5-5, claude-haiku-5-5, claude-sonnet-4-6 (no source
         says they allow `none`), glm-5, nova-2-lite, nova-micro.
+      Update 2026-12-18 (prod probe, one Converse call per model under account mode `none`): claude-sonnet-5-5,
+        claude-haiku-5-5, claude-sonnet-4-6, glm-5 and nova-2-lite -> zero. nova-micro stays None (not probed).
+        Added: zero (Converse) = grok-4.7, kimi-k3.1, deepseek-v3.2, minimax-m2.5, mistral-large-3, devstral-2,
+        qwen3-next-80b, qwen3-coder-next, qwen3-vl-235b, nemotron-super-3, gemma-3-27b, gpt-oss-120b;
+        delinked = claude-fable-5-2 (Converse: no route under mode none), gpt-6.3-astra, gpt-6.2-sol,
+        gpt-6.1-terra, gpt-6-luna (mantle, delinked project). Not added: glm-5.4 (not available to the account).
+        org_spend rows for all of them except kimi-k3.1 (no sourced price: counted at the highest known cost).
+        Prod serves them only after MODEL_ALLOWLIST names them (infra change).
       Evidence (2026-12-11): tests/test_retention.py 41 passed (36 fail on the old code; the 5 others check
         "enforce off = unchanged"); suite 1005 passed, 9 skipped (was 964 passed, 9 skipped).
       Not in scope: RC Contribute capture writer (design step 8), Venice, AWS/GCP calls, Terraform, deploy.

@@ -197,7 +197,7 @@ def test_stream_class_not_allowed(cap, enforce, mantle_calls):
 
 
 def test_stream_class_unknown(cap, enforce, fake_bedrock):
-    r = client.post("/v1/chat/stream", json=body("glm-5"), headers=auth(token(rc="contribute")))
+    r = client.post("/v1/chat/stream", json=body("nova-micro"), headers=auth(token(rc="contribute")))
     assert _err(r) == (403, "class_unknown")
     assert fake_bedrock.seen is None
 
@@ -255,7 +255,7 @@ def _ids(r):
 def test_models_lists_only_allowed_for_the_class(cap, enforce):
     zero = _ids(client.get("/v1/models", headers=auth()))
     assert "claude-opus-5-5" in zero and "gemma-4-12b-coder" in zero
-    for locked in ("gpt-5.6-sol", "gpt-6-astra", "glm-5", "nova-micro", "claude-sonnet-5-5"):
+    for locked in ("gpt-5.6-sol", "gpt-6-astra", "nova-micro", "claude-fable-5-2", "gpt-6.3-astra"):
         assert locked not in zero
     assert not any("locked" in m for m in zero.values())
     assert zero["claude-opus-5-5"]["min_class"] == "zero"
@@ -271,7 +271,7 @@ def test_models_include_locked(cap, enforce):
     assert data["gpt-5.6-sol"]["locked"] is True
     assert data["gpt-5.6-sol"]["locked_reason"] == "class"
     assert data["gpt-5.6-sol"]["min_class"] == "delinked"
-    assert data["glm-5"]["locked_reason"] == "class_unknown" and data["glm-5"]["min_class"] is None
+    assert data["nova-micro"]["locked_reason"] == "class_unknown" and data["nova-micro"]["min_class"] is None
     assert "locked" not in data["claude-opus-5-5"]
     d2 = _ids(client.get("/v1/models?include_locked=true", headers=auth(token(rc="delinked"))))
     assert d2["gpt-6-astra"]["locked_reason"] == "route_unconfigured"
@@ -305,7 +305,7 @@ def test_panel_refuses_before_any_call(cap, enforce, up, counter, mantle_calls):
 
 
 def test_panel_count_refuses_an_unclassified_model(cap, enforce, counter):
-    r = client.post("/v1/chat/panel/count", json={"models": ["claude-opus-5-5", "glm-5"],
+    r = client.post("/v1/chat/panel/count", json={"models": ["claude-opus-5-5", "nova-micro"],
                                                   "messages": [{"role": "user", "content": "x"}]},
                     headers=auth())
     assert _err(r) == (403, "class_unknown")
@@ -396,13 +396,22 @@ EXPECTED = {
     # Mantle list of models that allow `none` (GEN-014 section 2).
     "claude-opus-4-7": "zero", "claude-opus-4-8": "zero", "claude-opus-5": "zero",
     "claude-opus-5-5": "zero", "claude-sonnet-5": "zero", "claude-haiku-4-5": "zero",
-    # No source that they allow `none`: unclassified until a prod probe.
-    "claude-sonnet-5-5": None, "claude-haiku-5-5": None, "claude-sonnet-4-6": None,
-    # GPT-5.6 / 6 / 6.1: lowest mode `default`.
+    # Prod probe 2026-12-18: Converse succeeded under account mode `none`.
+    "claude-sonnet-5-5": "zero", "claude-haiku-5-5": "zero", "claude-sonnet-4-6": "zero",
+    "glm-5": "zero", "nova-2-lite": "zero",
+    "grok-4.7": "zero", "kimi-k3.1": "zero", "deepseek-v3.2": "zero", "minimax-m2.5": "zero",
+    "mistral-large-3": "zero", "devstral-2": "zero", "qwen3-next-80b": "zero",
+    "qwen3-coder-next": "zero", "qwen3-vl-235b": "zero", "nemotron-super-3": "zero",
+    "gemma-3-27b": "zero", "gpt-oss-120b": "zero",
+    # Prod probe 2026-12-18: "data retention mode 'none' is not available".
+    "claude-fable-5-2": "delinked",
+    # GPT-5.6 / 6 / 6.x: lowest mode `default`.
     "gpt-5.6-sol": "delinked", "gpt-5.6-luna": "delinked", "gpt-5.6-terra": "delinked",
     "gpt-6-astra": "delinked", "gpt-6.1-sol": "delinked",
-    # Not on the Mantle list.
-    "glm-5": None, "nova-2-lite": None, "nova-micro": None,
+    "gpt-6.3-astra": "delinked", "gpt-6.2-sol": "delinked", "gpt-6.1-terra": "delinked",
+    "gpt-6-luna": "delinked",
+    # Not probed and not on the Mantle list: the class_unknown path.
+    "nova-micro": None,
     # Gemini on Vertex (GEN-014 section 7.3, no Cloud Master Agreement).
     "gemini-3.8-flash": "delinked", "gemini-3.5-flash-lite": "delinked", "gemini-4-hydrogen": "delinked",
     "gemini-4-neon": "delinked", "gemini-4-carbon": "delinked",
@@ -418,3 +427,103 @@ def test_every_enabled_entry_has_the_reviewed_class():
 
 def test_gpt_6_stays_on_converse():
     assert _e("gpt-6-astra").backend == "bedrock" and _e("gpt-6.1-sol").backend == "bedrock"
+
+
+# ---- models added or classified 2026-12-18 (prod probe under account mode `none`) -----------
+
+NEW_CONVERSE_ZERO = {
+    "grok-4.7": "us.xai.grok-4.7", "kimi-k3.1": "us.moonshotai.kimi-k3.1",
+    "deepseek-v3.2": "deepseek.v3.2", "minimax-m2.5": "minimax.minimax-m2.5",
+    "mistral-large-3": "mistral.mistral-large-3-675b-instruct", "devstral-2": "mistral.devstral-2-123b",
+    "qwen3-next-80b": "qwen.qwen3-next-80b-a3b", "qwen3-coder-next": "qwen.qwen3-coder-next",
+    "qwen3-vl-235b": "qwen.qwen3-vl-235b-a22b", "nemotron-super-3": "nvidia.nemotron-super-3-120b",
+    "gemma-3-27b": "google.gemma-3-27b-it", "gpt-oss-120b": "openai.gpt-oss-120b-1:0",
+}
+RECLASSIFIED_ZERO = ("claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-4-6", "glm-5", "nova-2-lite")
+NEW_MANTLE_DELINKED = {
+    "gpt-6.3-astra": "openai.gpt-6.3-astra", "gpt-6.2-sol": "openai.gpt-6.2-sol",
+    "gpt-6.1-terra": "openai.gpt-6.1-terra", "gpt-6-luna": "openai.gpt-6-luna",
+}
+
+
+def test_new_converse_entries_are_zero_on_converse():
+    none = Settings(bedrock_account_mode="none")
+    for pid, upstream in NEW_CONVERSE_ZERO.items():
+        e = catalog.resolve(pid)
+        assert e is not None and e.backend == "bedrock" and e.upstream_id == upstream, pid
+        assert e.min_class == "zero" and retention.route(e, none).ok, pid
+        assert retention.lock_reason(e, "zero", none) is None, pid
+    assert catalog.resolve("glm-5.4") is None                          # not available to the account
+
+
+def test_new_mantle_gpt_entries_are_delinked_on_mantle():
+    for pid, upstream in NEW_MANTLE_DELINKED.items():
+        e = catalog.resolve(pid)
+        assert e.backend == "bedrock_mantle" and e.upstream_id == upstream and e.min_class == "delinked"
+        assert e.base_url == _e("gpt-5.6-sol").base_url
+        assert e.inference == _e("gpt-5.6-sol").inference                # same contract as gpt-5.6-sol
+        assert e.local_tokenizer == "o200k"
+
+
+def test_fable_5_2_entry():
+    e = catalog.resolve("claude-fable-5-2")
+    assert e.backend == "bedrock" and e.upstream_id == "us.anthropic.claude-fable-5-2"
+    assert e.min_class == "delinked" and e.count_with is None and e.client_tools is False
+    caps = e.capabilities()
+    assert caps["supports_thinking"] is True and caps["supports_thinking_off"] is False  # disabled = 400
+    assert caps["supports_temperature"] is False
+    assert not retention.route(e, Settings(bedrock_account_mode="none")).ok
+    assert retention.route(e, Settings(bedrock_account_mode="default")).ok
+
+
+@pytest.mark.parametrize("model", RECLASSIFIED_ZERO + ("grok-4.7", "kimi-k3.1", "gpt-oss-120b"))
+def test_stream_zero_user_gets_the_newly_zero_models(cap, enforce, fake_bedrock, model):
+    r = client.post("/v1/chat/stream", json=body(model), headers=auth())
+    assert r.status_code == 200, r.text
+    assert fake_bedrock.seen["modelId"] == catalog.resolve(model).upstream_id
+
+
+def test_stream_fable_5_2_has_no_route_under_account_mode_none(cap, enforce, fake_bedrock):
+    # A Mantle project is configured (enforce fixture), but Converse cannot use it.
+    r = client.post("/v1/chat/stream", json=body("claude-fable-5-2"), headers=auth(token(rc="delinked")))
+    assert _err(r) == (503, "class_route_unconfigured")
+    assert r.json()["error"]["required_class"] == "delinked"
+    r = client.post("/v1/chat/stream", json=body("claude-fable-5-2"), headers=auth())
+    assert _err(r) == (403, "class_not_allowed")
+    assert fake_bedrock.seen is None
+
+
+def test_stream_fable_5_2_served_under_account_mode_default(cap, enforce, fake_bedrock, monkeypatch):
+    monkeypatch.setenv("BEDROCK_ACCOUNT_MODE", "default")
+    get_settings.cache_clear()
+    r = client.post("/v1/chat/stream", json=body("claude-fable-5-2"), headers=auth(token(rc="delinked")))
+    assert r.status_code == 200, r.text
+    assert fake_bedrock.seen["modelId"] == "us.anthropic.claude-fable-5-2"
+
+
+@pytest.mark.parametrize("model", sorted(NEW_MANTLE_DELINKED))
+def test_service_gpt_6x_uses_the_delinked_mantle_project(service, mantle_calls, model):
+    assert _detail(_post(model, "tok-b")) == (403, "class_not_allowed")   # svc-b is zero
+    r = _post(model, "tok-a")                                             # svc-a is delinked
+    assert r.status_code == 200, r.text
+    assert mantle_calls == [{"model_id": NEW_MANTLE_DELINKED[model], "region": "us-east-1",
+                             "project": "proj_delinked"}]
+
+
+def test_gpt_6x_without_a_mantle_project_has_no_route(service, mantle_calls, monkeypatch):
+    monkeypatch.setenv("MANTLE_PROJECTS_JSON", "{}")
+    get_settings.cache_clear()
+    assert _detail(_post("gpt-6.3-astra", "tok-a")) == (503, "class_route_unconfigured")
+    assert mantle_calls == []
+
+
+def test_models_list_for_zero_and_delinked_users(cap, enforce):
+    zero = _ids(client.get("/v1/models", headers=auth()))
+    for pid in RECLASSIFIED_ZERO + tuple(NEW_CONVERSE_ZERO):
+        assert pid in zero and zero[pid]["min_class"] == "zero", pid
+    for pid in ("claude-fable-5-2", *NEW_MANTLE_DELINKED):
+        assert pid not in zero
+    delinked = _ids(client.get("/v1/models?include_locked=true", headers=auth(token(rc="delinked"))))
+    assert delinked["claude-fable-5-2"]["locked_reason"] == "route_unconfigured"
+    for pid in NEW_MANTLE_DELINKED:
+        assert "locked" not in delinked[pid], pid

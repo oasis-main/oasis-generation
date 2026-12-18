@@ -334,3 +334,25 @@ def test_free_pool_cap_line_has_its_own_code(caplog):
     msgs = [r.getMessage() for r in caplog.records]
     assert any("free_pool_cap_reached" in m for m in msgs)
     assert not any("paid_pool_cap_reached" in m for m in msgs)
+
+
+def test_bedrock_rows_added_2026_12_18():
+    rows = org_spend.PROVIDER_COST_PER_1M
+    assert rows["claude-fable-5-2"] == {"input": 8.80, "output": 44.00, "cache_write": 11.00, "cache_read": 0.22}
+    assert rows["gpt-6.3-astra"]["output"] == 44.00 and rows["gpt-6-luna"]["input"] == 0.11
+    assert rows["grok-4.7"]["cache_read"] == 0.55 and rows["nova-2-lite"]["cache_read"] == 0.0825
+    assert call_cost_usd("glm-5", 1_000_000, 1_000_000) == pytest.approx(1.00 + 3.20)
+    # Every enabled Bedrock model has a row, except kimi-k3.1 (no sourced price) and
+    # the entries that were unpriced before 2026-12-18.
+    from oasis_generation import catalog
+    unpriced = {m.public_id for m in catalog.CATALOG
+                if m.enabled and m.backend in ("bedrock", "bedrock_mantle") and m.public_id not in rows}
+    assert unpriced == {"kimi-k3.1", "nova-micro", "gpt-6-astra", "gpt-6.1-sol",
+                        "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra"}
+
+
+def test_kimi_k3_1_counts_at_the_highest_known_cost():
+    hi = org_spend.fallback_cost_per_1m()
+    assert "kimi-k3.1" not in org_spend.PROVIDER_COST_PER_1M
+    assert hi["input"] == 8.80 and hi["output"] == 44.00               # Fable 5.2 / GPT-6.3 Astra
+    assert call_cost_usd("kimi-k3.1", 1_000_000, 1_000_000) == pytest.approx(hi["input"] + hi["output"])

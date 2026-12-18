@@ -111,6 +111,15 @@ PROVIDER_COST_PER_1M.update({
     "gpt-6.2-sol": _row(2.20, 11.00, 2.75, 0.11),
     "gpt-6.1-terra": _row(1.10, 5.50, 1.375, 0.055),
     "gpt-6-luna": _row(0.11, 0.55, 0.1375, 0.011),
+    # GPT models that were in the catalogue before 2026-12-18 but had no row.
+    # Without a row, gpt-6-astra (11 / 55) was counted at the fallback, which is
+    # lower than its own cost. The GPT-5.6 offers list two cache-read rates
+    # ("cached_input" and "cache_read"); the higher one is used.
+    "gpt-6-astra": _row(11.00, 55.00, 13.75, 1.10),
+    "gpt-6.1-sol": _row(2.20, 11.00, 2.75, 0.11),
+    "gpt-5.6-sol": _row(5.50, 33.00, 6.875, 0.55),
+    "gpt-5.6-luna": _row(0.22, 1.32, 0.275, 0.11),
+    "gpt-5.6-terra": _row(2.20, 13.20, 2.75, 0.275),
     "grok-4.7": _row(2.20, 6.60, 2.20, 0.55),
     "nova-2-lite": _row(0.33, 2.75, 0.33, 0.0825),
     "glm-5": _row(1.00, 3.20, 1.00, 1.00),

@@ -44,8 +44,8 @@ def test_cost_uses_each_token_type_rate():
 def test_unknown_model_counts_at_the_highest_known_cost():
     hi = org_spend.fallback_cost_per_1m()
     assert hi["output"] == max(c["output"] for c in org_spend.PROVIDER_COST_PER_1M.values())
-    assert call_cost_usd("gpt-5.6-sol", 0, 1_000_000) == pytest.approx(hi["output"])
-    assert call_cost_usd("gpt-5.6-sol", 0, 1_000_000) >= call_cost_usd("claude-opus-5-5", 0, 1_000_000)
+    assert call_cost_usd("model-with-no-row", 0, 1_000_000) == pytest.approx(hi["output"])
+    assert call_cost_usd("model-with-no-row", 0, 1_000_000) >= call_cost_usd("gpt-6-astra", 0, 1_000_000)
 
 
 def test_haiku_long_prompt_rate():
@@ -342,17 +342,24 @@ def test_bedrock_rows_added_2026_12_18():
     assert rows["gpt-6.3-astra"]["output"] == 44.00 and rows["gpt-6-luna"]["input"] == 0.11
     assert rows["grok-4.7"]["cache_read"] == 0.55 and rows["nova-2-lite"]["cache_read"] == 0.0825
     assert call_cost_usd("glm-5", 1_000_000, 1_000_000) == pytest.approx(1.00 + 3.20)
+    assert rows["gpt-6-astra"] == {"input": 11.00, "output": 55.00, "cache_write": 13.75, "cache_read": 1.10}
     # Every enabled Bedrock model has a row, except kimi-k3.1 (no sourced price) and
-    # the entries that were unpriced before 2026-12-18.
+    # nova-micro (no price in the 2026-12-18 data).
     from oasis_generation import catalog
     unpriced = {m.public_id for m in catalog.CATALOG
                 if m.enabled and m.backend in ("bedrock", "bedrock_mantle") and m.public_id not in rows}
-    assert unpriced == {"kimi-k3.1", "nova-micro", "gpt-6-astra", "gpt-6.1-sol",
-                        "gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra"}
+    assert unpriced == {"kimi-k3.1", "nova-micro"}
+
+
+def test_no_priced_model_costs_more_than_the_fallback():
+    hi = org_spend.fallback_cost_per_1m()
+    for model, row in org_spend.PROVIDER_COST_PER_1M.items():
+        for t in org_spend.TOKEN_TYPES:
+            assert row[t] <= hi[t], (model, t)
 
 
 def test_kimi_k3_1_counts_at_the_highest_known_cost():
     hi = org_spend.fallback_cost_per_1m()
     assert "kimi-k3.1" not in org_spend.PROVIDER_COST_PER_1M
-    assert hi["input"] == 8.80 and hi["output"] == 44.00               # Fable 5.2 / GPT-6.3 Astra
+    assert hi["input"] == 11.00 and hi["output"] == 55.00              # GPT-6 Astra
     assert call_cost_usd("kimi-k3.1", 1_000_000, 1_000_000) == pytest.approx(hi["input"] + hi["output"])

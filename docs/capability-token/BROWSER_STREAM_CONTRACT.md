@@ -39,12 +39,15 @@ Errors before the stream opens are plain JSON `{"error": {"code","message"}}` wi
 | 401 | `token_expired` / `invalid_token` | refresh token via oasis-auth, retry once |
 | 402 | `payment_required` | free tier or no card: show "add a card". Body also has `tier` and `billing_state`. No inference was done. |
 | 403 | `account_suspended`, `missing_scope` or `cross_origin` | show the message |
+| 403 | `class_not_allowed` / `class_unknown` | GEN-016: the model needs a higher retention class (`required_class`, user `class`), or has no class yet. Show the message; no fallback model. Only with `RETENTION_CLASS_ENFORCE` on. |
+| 503 | `class_route_unconfigured` | GEN-016: the gateway has no provider route for the model's class. Show the message. |
 | 429 | `spend_cap_reached` / `rate_limited` | show cap and reset date from `Retry-After` |
 | 409 | `request_in_flight` | the same `client_request_id` is still running; wait or abort the first |
 | 413 | `request_too_large` | the request body is larger than the gateway cap (default 1 MiB); shorten the conversation |
 | 503 | `metering_unavailable` | the gateway refuses unmetered inference; retry later |
 
 `GET /v1/models` (scope `gen:models`) works on the free tier and returns the public model list.
+Each model has `min_class` (top level and in `capabilities`). With `RETENTION_CLASS_ENFORCE` on, the list has only the models that the token's `rc` class may call; `?include_locked=true` adds the others with `locked: true` and `locked_reason` (`class`, `class_unknown`, `route_unconfigured`), for a locked entry in the model picker (CONTRACT.md section 5.1).
 Each model has `capabilities.supports_client_tools` (bool). Send a `tools` array only to a model where it is `true`: the flag is set per catalog entry after `scripts/probe_client_tools.py` showed that the model, on its backend, ends a stream with `tool_calls` and answers after a `role:"tool"` result. For any other model, send no `tools`.
 Open item (needs one decision with Hello World): the UI proposes the Vercel AI SDK UI message stream. Choose one: (a) this contract, as is; or (b) the AI SDK protocol, with a thin adapter in oasis-ai that maps these events to it. Until chosen, Hello World builds against this file. The choice is made by changing this file by PR.
 
@@ -73,13 +76,15 @@ Order of calls (input count, Mike 2026-12-09):
    - Models with no server count route (dev probe 2026-12-09: CountTokens "doesn't support counting tokens",
      mantle `/openai/v1/responses/input_tokens` HTTP 405) are counted in the gateway (`local_tokens.py`). The
      count is the text tokens of the messages plus a chat overhead chosen from the billed `inputTokens`:
-     - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-5.6-*. o200k_base + 6 per message + 2.
+     - `tiktoken_o200k`: OpenAI gpt-6-*, gpt-6.1-*, gpt-6.2-*, gpt-6.3-*, gpt-5.6-*. o200k_base + 6 per message + 2.
      - `hf_tokenizer`: glm-5 (zai-org/GLM-5), gemma-4-12b-* (google/gemma-4-12b-it).
        Tokens + 4 per message + 4.
      - `tokenizer_approx`: nova-micro, nova-2-lite (no public tokenizer). ceil(o200k x 1.2) + 8 per message + 64.
      A system message counts as a message. The tokenizer files are in the image (pinned revision + SHA-256);
      the gateway never fetches one at request time.
-   - `estimate`: the last fall back: a model with no local tokenizer, a tokenizer file missing from the image,
+   - `estimate`: the last fall back: a model with no local tokenizer (the open-weight Bedrock models added
+     2026-12-18: grok-4.7, kimi-k3.1, deepseek-v3.2, minimax-m2.5, mistral-large-3, devstral-2, qwen3-*,
+     nemotron-super-3, gemma-3-27b, gpt-oss-120b), a tokenizer file missing from the image,
      or a message part that is not text. JSON characters of `messages` / 4, rounded up, x 1.25 + 1,000. A
      labeled upper bound in practice, not a count. These models never had a server count, so a local fault
      gives the estimate, not a 503.

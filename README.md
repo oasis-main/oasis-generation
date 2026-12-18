@@ -131,6 +131,33 @@ Model panel count: Vertex `countTokens`, method `vertex_count_tokens`
 is equal to the billed count on ASCII text and up to 5% above it on other text).
 `gemma-4-26b-vertex` has no Vertex count route: method `hf_tokenizer`.
 
+## Retention classes (GEN-016)
+
+Classes, ordered: `zero` < `delinked` < `contribute` (design: oasis-x
+`.swarm/GEN-014_RETENTION_CLASS_ROUTING_DESIGN.md`). Each catalog entry has `min_class`,
+the lowest class that its provider terms allow on our path. Code: `retention.py`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RETENTION_CLASS_ENFORCE` | `false` | `false`: nothing is refused and `/v1/models` is not filtered. `true` (prod): every model call is checked (below). |
+| `BEDROCK_ACCOUNT_MODE` | `none` | The Bedrock account data-retention mode. Converse cannot select a Mantle project, so `none` gives a Converse route only to `min_class` `zero`; `default` also to `delinked`. |
+| `MANTLE_PROJECTS_JSON` | `{}` | Mantle project id by class and region, e.g. `{"delinked":{"us-east-1":"proj_x"},"contribute":{"us-east-1":"proj_y"}}`. A Mantle call sends `OpenAI-Project` from the model's `min_class` (never the caller's class). `zero` sends no project. |
+| `SERVICE_TOKEN_CLASSES` | empty | Class of each service-token caller, by the caller name of `OASIS_GENERATION_SERVICE_TOKENS` (`name:token`): `name:class,name:class`. A caller not named (and an unattributed token) is `zero`. |
+
+Effective class: a capability token's optional claim `rc` (absent or unknown = `zero`);
+a service token's `SERVICE_TOKEN_CLASSES` entry. With enforcement on, on
+`/v1/chat/completions`, `/v1/chat/stream`, `/v1/chat/panel` and `/v1/chat/panel/count`
+(every panel model before any call):
+
+- `min_class` not set: 403 `class_unknown`.
+- `min_class` above the effective class: 403 `class_not_allowed` (with `required_class`).
+- no route for the model's class: 503 `class_route_unconfigured`.
+
+The gateway never falls back to another model. `GET /v1/models` lists only the allowed
+models; `?include_locked=true` adds the others with `locked: true`, `locked_reason`
+(`class`, `class_unknown`, `route_unconfigured`) and `min_class`. The `OASIS_USAGE` log
+line and the service usage ledger carry `rc`, the effective class (no prompt or answer text).
+
 ## Local development
 
 The gateway proxies to Docker Model Runner, so the full API shape runs on a
@@ -208,8 +235,11 @@ Each unprefixed variable is also read as `OASIS_GENERATION_<NAME>`.
 
 ```sh
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest
+PYTHONPATH=tests .venv/bin/pytest tests
 ```
+
+Some test modules import helpers from `tests/test_browser_stream.py`, so `tests` must be
+on `PYTHONPATH`. `tests/test_decider_contract.py` binds a local port.
 
 ## Layout
 

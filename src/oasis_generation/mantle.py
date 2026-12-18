@@ -70,10 +70,26 @@ def _endpoint(region: str) -> str:
     return f"https://bedrock-mantle.{region}.api.aws/openai/v1/responses"
 
 
-def _sign(url: str, data: str, region: str) -> dict[str, str]:
-    """SigV4-sign a POST to the mantle endpoint (service 'bedrock')."""
+# GEN-016: the Mantle project header (Responses and Chat Completions APIs). The
+# project's data-retention mode applies to the call; no header = the account
+# mode ("none" in prod). retention.mantle_project picks the id from the MODEL's
+# min_class, so a call never runs in a looser mode than the model needs.
+PROJECT_HEADER = "OpenAI-Project"
+
+
+def request_headers(project: str | None = None) -> dict[str, str]:
+    """The unsigned headers of a mantle POST."""
+    headers = {"Content-Type": "application/json"}
+    if project:
+        headers[PROJECT_HEADER] = project
+    return headers
+
+
+def _sign(url: str, data: str, region: str, project: str | None = None) -> dict[str, str]:
+    """SigV4-sign a POST to the mantle endpoint (service 'bedrock'). The project
+    header, when given, is part of the signed headers."""
     creds = _session().get_credentials().get_frozen_credentials()
-    req = AWSRequest(method="POST", url=url, data=data, headers={"Content-Type": "application/json"})
+    req = AWSRequest(method="POST", url=url, data=data, headers=request_headers(project))
     SigV4Auth(creds, "bedrock", region).add_auth(req)
     return dict(req.headers)
 
@@ -326,11 +342,14 @@ def responses_to_openai(resp: dict, public_id: str, completion_id: str, created:
 async def complete(
     model_id: str, body: dict, region: str, public_id: str,
     defaults: "InferenceDefaults | None" = None,
+    project: str | None = None,
 ) -> dict:
+    """`project`: the Mantle project id for the OpenAI-Project header, or None
+    (GEN-016; retention.mantle_project)."""
     payload = openai_to_responses(model_id, body, defaults)
     data = json.dumps(payload)
     url = _endpoint(region)
-    headers = _sign(url, data, region)
+    headers = _sign(url, data, region, project)
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as client:
         resp = await client.post(url, content=data, headers=headers)
     if resp.status_code >= 400:
@@ -361,6 +380,7 @@ async def stream(
     model_id: str, body: dict, region: str, public_id: str,
     defaults: "InferenceDefaults | None" = None,
     outcome: dict | None = None,
+    project: str | None = None,
 ) -> AsyncIterator[bytes]:
     """v0 streaming: the Responses call is non-streaming, then the completed
     answer (text and/or tool_calls) is emitted as OpenAI SSE chunks. True token
@@ -368,7 +388,10 @@ async def stream(
 
     `outcome`: same contract as bedrock.stream (stop_reason, finish_reason,
     usage), for the usage ledger."""
-    result = await complete(model_id, {**body, "stream": False}, region, public_id, defaults)
+    # The project is passed only when set, so a stand-in `complete` with the
+    # older signature keeps working.
+    extra = {"project": project} if project else {}
+    result = await complete(model_id, {**body, "stream": False}, region, public_id, defaults, **extra)
     cid = result["id"]
     created = result["created"]
     choice = result["choices"][0]

@@ -46,6 +46,10 @@ TIERS = ("free", "personal", "pro", "max")
 BILLING = ("none", "active", "suspended")
 KNOWN_SCOPES = ("gen:chat", "gen:models", "gen:decide", "ws:session", "ws:fs", "ws:shell")
 REQUIRED = ("iss", "aud", "sub", "tier", "billing_state", "scopes", "jti", "iat", "exp")
+# GEN-016: the optional retention-class claim `rc` (CONTRACT section 2). Not in
+# REQUIRED, and verify() never refuses a token for it: an absent, non-string
+# or unknown value means "zero" (the most private class).
+RETENTION_CLASSES = ("zero", "delinked", "contribute")
 
 JWKS_TTL_S = 600
 # Minimum time between two refetches caused by an unknown kid. A token with a
@@ -221,6 +225,13 @@ def verify(
     if required_scope is not None and required_scope not in sc:
         return no("missing_scope")
     return Result(True, "ok", payload)
+
+
+def retention_class(payload: dict | None) -> str:
+    """The retention class of a verified token (GEN-016): the `rc` claim when it
+    is one of RETENTION_CLASSES, else "zero"."""
+    rc = (payload or {}).get("rc")
+    return rc if isinstance(rc, str) and rc in RETENTION_CLASSES else "zero"
 
 
 def check_inference_allowed(payload: dict) -> int:

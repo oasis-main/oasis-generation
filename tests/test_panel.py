@@ -352,7 +352,8 @@ def test_stop_cancels_every_model_and_bills_each_as_stopped(cap, monkeypatch):
 # ---- helpers ------------------------------------------------------------------------
 
 def test_every_catalog_model_names_its_lab_and_models_list_shows_it(cap):
-    labs = {"anthropic", "openai", "google", "deepseek", "zhipu", "amazon", "meta"}
+    labs = {"anthropic", "openai", "google", "deepseek", "zhipu", "amazon", "meta",
+            "xai", "moonshotai", "minimax", "mistral", "qwen", "nvidia"}
     assert {e.provider for e in catalog.CATALOG} <= labs
     assert catalog.resolve("gpt-6-astra").provider == "openai"  # served by Bedrock, made by OpenAI
     r = client.get("/v1/models", headers=auth(token()))

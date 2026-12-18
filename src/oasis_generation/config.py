@@ -154,6 +154,29 @@ class Settings(BaseSettings):
     # sent. A new key changes every pseudonym, so do not rotate it without need.
     vertex_safety_id_key: SecretStr = _env("VERTEX_SAFETY_ID_KEY", SecretStr(""))
 
+    # ── Retention classes (GEN-016; retention.py, design GEN-014 section 5) ──
+    # Classes, ordered: zero < delinked < contribute.
+    # Off (default): nothing is refused and /v1/models is not filtered (dev and
+    # the fleet). Prod: true. On: a model whose min_class is above the caller's
+    # class answers 403 class_not_allowed; an unclassified model 403
+    # class_unknown; a model with no route 503 class_route_unconfigured.
+    retention_class_enforce: bool = _env("RETENTION_CLASS_ENFORCE", False)
+    # The Bedrock account data-retention mode (bedrock-runtime). Converse cannot
+    # select a Mantle project, so this decides which Converse models have a
+    # route: "none" (default, fail closed) = min_class zero only; "default" =
+    # zero and delinked.
+    bedrock_account_mode: Literal["none", "default"] = _env("BEDROCK_ACCOUNT_MODE", "none")
+    # Mantle project id by class and region, e.g.
+    # {"delinked":{"us-east-1":"proj_x"},"contribute":{"us-east-1":"proj_y"}}.
+    # mantle.py sends `OpenAI-Project` from the MODEL's min_class. A model above
+    # zero whose project is missing for the region has no route.
+    mantle_projects_json: str = _env("MANTLE_PROJECTS_JSON", "{}")
+    # Highest class of each service-token caller, by the caller NAME of
+    # OASIS_GENERATION_SERVICE_TOKENS ("name:token"): "name:class,name:class".
+    # A caller not named here (and an "unattributed" token) is "zero". The names
+    # carry no secret, so this setting can sit in plain task config.
+    service_token_classes: str = _env("SERVICE_TOKEN_CLASSES", "")
+
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 
     @property

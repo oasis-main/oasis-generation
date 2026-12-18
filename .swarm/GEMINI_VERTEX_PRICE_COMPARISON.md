@@ -265,3 +265,27 @@ State of the other backends:
 | `bedrock` (Claude) | Present: `output_config.effort` (adaptive thinking). The browser routes now send the field. | The catalog has no list of the levels each Claude model accepts. `effort_levels` shows only the 3 profile values (for example low, high, xhigh), so `medium` and `max` are refused on the browser routes. |
 | `bedrock_mantle` (GPT) | Present: Responses `reasoning.effort`. The browser routes now send the field. | The same: only low, medium, high are listed; `none` and `xhigh` are not. |
 | runner, `openai_compat` | None. The field is refused (HTTP 400) on the browser routes because `supports_effort` is false. | A mapping for each engine. |
+
+## 10. Carbon count correction (2026-12-13)
+
+Dev probe of 2026-12-11 (`dev-gateway:8`): `gemini-4-carbon` count 37, billed 40, 4 of 4 calls. The count was below the billed value, which is the unsafe direction for the panel cap.
+
+New calibration, 2026-12-13, hello@ user credentials, through the gateway code. Count before the correction minus billed input:
+
+| Prompt shape | Hydrogen | Neon | Carbon (overhead 26) |
+|---|---|---|---|
+| "Reply with exactly: vertex ok" (the dev prompt), billed 40 | 0 | 0 | -3 |
+| short ("Say ok"), billed 36 | 0 | 0 | -3 |
+| medium (3 sentences), billed 122 | 0 | 0 | -3 |
+| long (60 sentences), billed 1,181 | 0 | 0 | -3 |
+| code, billed 620 | 0 | 0 | -3 |
+| system + 1 message, billed 50 | 0 | 0 | -3 |
+| long system + 1 message, billed 123 | 0 | 0 | -3 |
+| 3 turns, billed 49 | 0 | 0 | -3 |
+| system + 5 turns, billed 153 | 0 | 0 | -3 |
+| 7 turns, billed 75 | 0 | 0 | -3 |
+| cache-off project: dev prompt, long, system + 5 turns | 0 | 0 | -3 |
+
+Result: the Carbon overhead is a constant 29 + 5 for each content, the same as Hydrogen and Neon. `count_fixed` for `gemini-4-carbon` is now 29. The value 26 of section 9.1 was correct on 2026-12-10 (43 = 43, 60 = 60) and wrong from 2026-12-11: Google changed the billed overhead of the model in that time. The billed input of the 3 Gemini 4 models is now the same for the same text.
+
+Limit: text messages only, ASCII text. Sections 8.2 and 9.1 show that countTokens can be above the billed value on some text (never below, before this change of Google). No tools.

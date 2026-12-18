@@ -93,6 +93,38 @@ PROVIDER_COST_PER_1M.update({
     # read at 10% of input, no write charge.
     "gemma-4-26b-vertex": _row(0.15, 0.60, 0.15, 0.015),
 })
+# Bedrock models added 2026-12-18, us-east-1, standard tier. NOT yet in the
+# oasis-cloud price_table: add the same rows there.
+#   - Claude Fable 5.2 and GPT-6.x: the Bedrock Marketplace offer rate card (us.
+#     in-region rates; cache write = the 5-minute rate for Fable, the 30-minute
+#     rate for GPT-6.x). GPT-6.x offers also have long-context rates; their
+#     threshold is not on the rate card, so only the standard rate is used.
+#   - The others: AWS Price List API. A model with no cache price takes its
+#     input rate for cache_write and cache_read (the gateway sends no cache
+#     points to these models, so both counts are 0 in practice).
+#   - kimi-k3.1 has no row: the Price List has no Kimi K3.1 entry (only Kimi K3,
+#     3.30 / 16.50). It is counted at fallback_cost_per_1m().
+BEDROCK_COST_SOURCE = "Bedrock offers + AWS Price List API, us-east-1, 2026-12-18"
+PROVIDER_COST_PER_1M.update({
+    "claude-fable-5-2": _row(8.80, 44.00, 11.00, 0.22),
+    "gpt-6.3-astra": _row(8.80, 44.00, 11.00, 0.44),
+    "gpt-6.2-sol": _row(2.20, 11.00, 2.75, 0.11),
+    "gpt-6.1-terra": _row(1.10, 5.50, 1.375, 0.055),
+    "gpt-6-luna": _row(0.11, 0.55, 0.1375, 0.011),
+    "grok-4.7": _row(2.20, 6.60, 2.20, 0.55),
+    "nova-2-lite": _row(0.33, 2.75, 0.33, 0.0825),
+    "glm-5": _row(1.00, 3.20, 1.00, 1.00),
+    "deepseek-v3.2": _row(0.62, 1.85, 0.62, 0.62),
+    "minimax-m2.5": _row(0.30, 1.20, 0.30, 0.30),
+    "mistral-large-3": _row(0.50, 1.50, 0.50, 0.50),
+    "devstral-2": _row(0.40, 2.00, 0.40, 0.40),
+    "qwen3-next-80b": _row(0.14, 1.20, 0.14, 0.14),
+    "qwen3-coder-next": _row(0.50, 1.20, 0.50, 0.50),
+    "qwen3-vl-235b": _row(0.53, 2.66, 0.53, 0.53),
+    "nemotron-super-3": _row(0.15, 0.65, 0.15, 0.15),
+    "gemma-3-27b": _row(0.23, 0.38, 0.23, 0.23),
+    "gpt-oss-120b": _row(0.15, 0.60, 0.15, 0.15),
+})
 # Haiku 5.5 costs more above a prompt size (price_table LONG_CONTEXT).
 LONG_CONTEXT: dict[str, tuple[int, dict[str, float]]] = {
     "claude-haiku-5-5": (100_000, _row(0.55, 2.75, 0.6875, 0.0275)),

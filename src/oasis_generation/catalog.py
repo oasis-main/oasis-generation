@@ -201,7 +201,9 @@ class CatalogEntry(BaseModel):
     # Source of each value: the Bedrock `allowed_modes` from the Mantle
     # /v1/models list, us-east-1, 2026-11-12 (GEN-014 section 2): `none` ->
     # zero, `default` -> delinked, `aws_review` -> contribute. Own runner ->
-    # zero (GEN-014 section 3: self-hosted, no content logs).
+    # zero (GEN-014 section 3: self-hosted, no content logs). Prod probe
+    # 2026-12-18: one Converse call under account mode `none`; success ->
+    # zero, "data retention mode 'none' is not available" -> delinked.
     min_class: RetentionClass | None = None
     notes: str = ""
 
@@ -503,10 +505,9 @@ CATALOG: list[CatalogEntry] = [
         # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
         count_with="claude-opus-5-5",
         backend="bedrock",
-        # min_class stays None (class_unknown when enforced). GEN-014 section 2
-        # does not name this model in the Mantle list of models that allow
-        # `none`, and no other source says it does. Set it after a prod probe
-        # (a Converse call under account mode `none`).
+        # Prod probe 2026-12-18: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 5.5 via Bedrock (added 2026-10-07). Inference policy "
         "mirrors Sonnet 5. Inference profile listed in us-east-1 and a raw Converse call "
@@ -527,10 +528,9 @@ CATALOG: list[CatalogEntry] = [
         # 89/89/89; oasis-generation#21 comment 7564887579). Re-check for a new 5.x model.
         count_with="claude-opus-5-5",
         backend="bedrock",
-        # min_class stays None (class_unknown when enforced). GEN-014 section 2
-        # does not name this model in the Mantle list of models that allow
-        # `none`, and no other source says it does. Set it after a prod probe
-        # (a Converse call under account mode `none`).
+        # Prod probe 2026-12-18: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
         # Thinking off is accepted at effort low/medium/high (xhigh/max 400).
         # Used by short classification calls (model-select decider: effort
         # high, thinking off). Not yet probed live on Bedrock.
@@ -539,6 +539,31 @@ CATALOG: list[CatalogEntry] = [
         "accepted the adaptive-thinking block on the gateway path (HTTP 200, 2026-10-07); the "
         "next call was AccessDenied pending the same Marketplace subscription as Sonnet 5.5. "
         "A caller may turn thinking off (thinking={'type':'disabled'}) at effort high or lower.",
+    ),
+    CatalogEntry(
+        public_id="claude-fable-5-2",
+        provider="anthropic",
+        upstream_id="us.anthropic.claude-fable-5-2",
+        tier="bedrock",
+        enabled=True,
+        # client_tools stays False: not probed (no Converse call succeeds under
+        # account mode `none`, see below).
+        backend="bedrock",
+        # Prod probe 2026-12-18: Converse under account mode `none` answered
+        # "data retention mode 'none' is not available for this model". The
+        # model needs mode `default` -> delinked. Converse cannot select a
+        # Mantle project, so with BEDROCK_ACCOUNT_MODE=none this model has no
+        # route (503 class_route_unconfigured), like gpt-6-astra.
+        min_class="delinked",
+        # Thinking is always on: adaptive or omitted; thinking={"type":"disabled"}
+        # is a 400, so thinking_off_max_effort stays None. Sampling removed.
+        # Effort low..max; the profiles mirror Opus 5.5.
+        inference=_adaptive_claude("xhigh"),
+        notes="Anthropic Claude Fable 5.2 via Bedrock Converse (added 2026-12-18; prod "
+        "Marketplace agreement accepted). Needs account retention mode `default`: Anthropic "
+        "keeps content up to 30 days for this model. Input text + image. Price (us. profile, "
+        "Bedrock offer): 8.80 / 44.00 per 1M tokens in / out. No count_with: the tokenizer "
+        "match with Opus 5.5 is not checked.",
     ),
     # ---- Cheaper tier (ADM-052, added 2026-08-28) -------------------------
     # Every entry below was probed live against this account BEFORE being
@@ -589,10 +614,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
-        # min_class stays None (class_unknown when enforced). GEN-014 section 2
-        # does not name this model in the Mantle list of models that allow
-        # `none`, and no other source says it does. Set it after a prod probe
-        # (a Converse call under account mode `none`).
+        # Prod probe 2026-12-18: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
         inference=_adaptive_claude("high"),
         notes="Anthropic Claude Sonnet 4.6 via Bedrock, replacing the direct "
         "Anthropic path (ADM-053).",
@@ -641,9 +665,9 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
-        # min_class stays None (class_unknown when enforced): this model is not
-        # on the Mantle list (GEN-014 section 2), so its lowest mode is not
-        # known. Set it after a prod probe under account mode `none`.
+        # Prod probe 2026-12-18: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
         notes="Amazon Nova 2 Lite via Bedrock. Among the cheapest text models on "
         "the account. No thinking/effort controls — inference defaults are left "
         "unset on purpose so nothing is injected that the model does not accept. "
@@ -674,13 +698,157 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         client_tools=True,  # probe_client_tools.py PASS 2026-11-07
         backend="bedrock",
-        # min_class stays None (class_unknown when enforced): this model is not
-        # on the Mantle list (GEN-014 section 2), so its lowest mode is not
-        # known. Set it after a prod probe under account mode `none`.
+        # Prod probe 2026-12-18: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
         inference=_native_thinking(),
         notes="Z.AI GLM-5 via Bedrock. Kept 2026-07-24 as the interim stand-in for the "
         "self-hosted glm-5.2 tier. Thinking left native (no adaptive/effort injection) "
         "pending a capability probe of its Bedrock reasoning support.",
+    ),
+    # ---- Open-weight models on Bedrock Converse (added 2026-12-18) ---------
+    # Prod probe 2026-12-18: one Converse call each under account mode `none`
+    # succeeded -> min_class zero. Prod Marketplace agreements accepted.
+    # Inference blocks are left unset on purpose (like nova-2-lite): nothing is
+    # injected that a model might reject, and the output limit is the flat
+    # 4096 default. client_tools stays False (probe_client_tools.py not run).
+    # No local tokenizer: the panel count is the labeled estimate.
+    # Not added: zai.glm-5.4 (Converse: "not available for this account").
+    # The catalog has no per-model minimum for max_tokens: grok-4.7 and
+    # kimi-k3.1 answer 400 to a caller max_tokens below 16 (the gateway
+    # default is 4096, so only an explicit small value fails).
+    CatalogEntry(
+        public_id="grok-4.7",
+        provider="xai",
+        upstream_id="us.xai.grok-4.7",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="xAI Grok 4.7 via Bedrock Converse (us. inference profile). Input text + "
+        "image. Rejects maxTokens below 16. Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="kimi-k3.1",
+        provider="moonshotai",
+        upstream_id="us.moonshotai.kimi-k3.1",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Moonshot AI Kimi K3.1 via Bedrock Converse (us. inference profile). Input "
+        "text + image. Rejects maxTokens below 16. No price in the AWS Price List on "
+        "2026-12-18 (only Kimi K3): org_spend counts it at the highest known cost. "
+        "Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="deepseek-v3.2",
+        provider="deepseek",
+        upstream_id="deepseek.v3.2",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="DeepSeek V3.2 via Bedrock Converse. Input text. Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="minimax-m2.5",
+        provider="minimax",
+        upstream_id="minimax.minimax-m2.5",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="MiniMax M2.5 via Bedrock Converse. Input text. Spends output tokens on "
+        "reasoning (a 5-token limit stopped at max_tokens). Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="mistral-large-3",
+        provider="mistral",
+        upstream_id="mistral.mistral-large-3-675b-instruct",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Mistral Large 3 (675B) via Bedrock Converse. Input text + image. Probed "
+        "2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="devstral-2",
+        provider="mistral",
+        upstream_id="mistral.devstral-2-123b",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Mistral Devstral 2 (123B) via Bedrock Converse. Input text. Probed 2026-12-18 "
+        "(prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-next-80b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-next-80b-a3b",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Qwen3 Next 80B A3B via Bedrock Converse. Input text. Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-coder-next",
+        provider="qwen",
+        upstream_id="qwen.qwen3-coder-next",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Qwen3 Coder Next via Bedrock Converse. Input text. Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-vl-235b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-vl-235b-a22b",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Qwen3 VL 235B A22B via Bedrock Converse. Input text + image. Probed 2026-12-18 "
+        "(prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="nemotron-super-3",
+        provider="nvidia",
+        upstream_id="nvidia.nemotron-super-3-120b",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="NVIDIA Nemotron 3 Super 120B A12B via Bedrock Converse. Input text. Probed "
+        "2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        # Bedrock-hosted Gemma 3; not the own-runner or Vertex Gemma 4 entries.
+        public_id="gemma-3-27b",
+        provider="google",
+        upstream_id="google.gemma-3-27b-it",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Google Gemma 3 27B IT hosted on Bedrock Converse (AWS is the host, not Google). "
+        "Input text + image. Probed 2026-12-18 (prod, mode none).",
+    ),
+    CatalogEntry(
+        public_id="gpt-oss-120b",
+        provider="openai",
+        upstream_id="openai.gpt-oss-120b-1:0",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="OpenAI gpt-oss-120b (open weights) via Bedrock Converse. Input text. Spends "
+        "output tokens on reasoning (a 5-token limit stopped at max_tokens). Removed in the "
+        "2026-07-24 roster trim; added again 2026-12-18. Probed 2026-12-18 (prod, mode none).",
     ),
     # ---- Bedrock-mantle / OpenAI Responses (bedrock_mantle backend) --------
     # GPT-5.6-sol is served ONLY on the bedrock-mantle endpoint via the OpenAI
@@ -777,6 +945,108 @@ CATALOG: list[CatalogEntry] = [
         "Responses API path and inference contract. Probed live 2026-08-28 "
         "(HTTP 200), same cold-start behaviour as luna. Relative cost vs sol "
         "not established — see the luna note.",
+    ),
+    # GPT-6.x on bedrock-mantle (added 2026-12-18). Prod probe 2026-12-18:
+    # Converse answers "The provided request is not valid" for these models,
+    # the same answer as for gpt-5.6-sol, so they go to the mantle Responses
+    # API like gpt-5.6-*. Lowest mode `default` -> delinked: the call sends
+    # OpenAI-Project = MANTLE_PROJECTS_JSON["delinked"][region]; with no
+    # project configured the model has no route (503 class_route_unconfigured).
+    # The inference block mirrors gpt-5.6-sol; the GPT-6.x effort ladder is
+    # not probed. client_tools stays False (probe_client_tools.py not run).
+    # Input text + image. Long-context rates exist on the offers; the threshold
+    # is not known, so org_spend counts the standard rate.
+    CatalogEntry(
+        public_id="gpt-6.3-astra",
+        provider="openai",
+        local_tokenizer="o200k",
+        upstream_id="openai.gpt-6.3-astra",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock_mantle",
+        min_class="delinked",
+        base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+        inference=InferenceDefaults(
+            thinking="always_on",
+            allow_temperature=False,
+            default_profile="balanced",
+            profiles={
+                "fast": Profile(effort="low", max_tokens=4096),
+                "balanced": Profile(effort="medium", max_tokens=16000),
+                "deep": Profile(effort="high", max_tokens=32000),
+            },
+        ),
+        notes="OpenAI GPT-6.3 Astra via bedrock-mantle (added 2026-12-18; prod Marketplace "
+        "agreement accepted). Bedrock offer price 8.80 / 44.00 per 1M tokens in / out.",
+    ),
+    CatalogEntry(
+        public_id="gpt-6.2-sol",
+        provider="openai",
+        local_tokenizer="o200k",
+        upstream_id="openai.gpt-6.2-sol",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock_mantle",
+        min_class="delinked",
+        base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+        inference=InferenceDefaults(
+            thinking="always_on",
+            allow_temperature=False,
+            default_profile="balanced",
+            profiles={
+                "fast": Profile(effort="low", max_tokens=4096),
+                "balanced": Profile(effort="medium", max_tokens=16000),
+                "deep": Profile(effort="high", max_tokens=32000),
+            },
+        ),
+        notes="OpenAI GPT-6.2 Sol via bedrock-mantle (added 2026-12-18). Bedrock offer price "
+        "2.20 / 11.00 per 1M tokens in / out.",
+    ),
+    CatalogEntry(
+        public_id="gpt-6.1-terra",
+        provider="openai",
+        local_tokenizer="o200k",
+        upstream_id="openai.gpt-6.1-terra",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock_mantle",
+        min_class="delinked",
+        base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+        inference=InferenceDefaults(
+            thinking="always_on",
+            allow_temperature=False,
+            default_profile="balanced",
+            profiles={
+                "fast": Profile(effort="low", max_tokens=4096),
+                "balanced": Profile(effort="medium", max_tokens=16000),
+                "deep": Profile(effort="high", max_tokens=32000),
+            },
+        ),
+        notes="OpenAI GPT-6.1 Terra via bedrock-mantle (added 2026-12-18). Bedrock offer price "
+        "1.10 / 5.50 per 1M tokens in / out.",
+    ),
+    CatalogEntry(
+        public_id="gpt-6-luna",
+        provider="openai",
+        local_tokenizer="o200k",
+        upstream_id="openai.gpt-6-luna",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock_mantle",
+        min_class="delinked",
+        base_url="https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+        inference=InferenceDefaults(
+            thinking="always_on",
+            allow_temperature=False,
+            default_profile="balanced",
+            profiles={
+                "fast": Profile(effort="low", max_tokens=4096),
+                "balanced": Profile(effort="medium", max_tokens=16000),
+                "deep": Profile(effort="high", max_tokens=32000),
+            },
+        ),
+        notes="OpenAI GPT-6 Luna via bedrock-mantle (added 2026-12-18). Bedrock offer price "
+        "0.11 / 0.55 per 1M tokens in / out.",
     ),
     # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
     # Roster (Mike, 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,

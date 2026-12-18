@@ -73,12 +73,25 @@ EXPECTED = {
     "gpt-5.6-luna": "tiktoken_o200k", "gpt-5.6-terra": "tiktoken_o200k",
     "glm-5": "hf_tokenizer", "gemma-4-12b-coder": "hf_tokenizer", "gemma-4-12b-agentic": "hf_tokenizer",
     "nova-micro": "tokenizer_approx", "nova-2-lite": "tokenizer_approx",
+    "gpt-6.3-astra": "tiktoken_o200k", "gpt-6.2-sol": "tiktoken_o200k", "gpt-6.1-terra": "tiktoken_o200k",
+    "gpt-6-luna": "tiktoken_o200k",
+}
+# Open-weight Bedrock models added 2026-12-18 with no local tokenizer yet: the panel
+# count is the labeled estimate (method "estimate") until a tokenizer rule is checked
+# against their billed inputTokens.
+ESTIMATE_ONLY = {
+    "grok-4.7", "kimi-k3.1", "deepseek-v3.2", "minimax-m2.5", "mistral-large-3", "devstral-2",
+    "qwen3-next-80b", "qwen3-coder-next", "qwen3-vl-235b", "nemotron-super-3", "gemma-3-27b",
+    "gpt-oss-120b",
 }
 
 
 def test_every_enabled_model_without_a_server_count_has_a_local_tokenizer():
     no_server = {e.public_id for e in catalog.enabled_models() if not token_count.has_real_count(e)}
-    assert no_server == set(EXPECTED)
+    assert no_server == set(EXPECTED) | ESTIMATE_ONLY
+    for pid in ESTIMATE_ONLY:
+        assert catalog.resolve(pid).local_tokenizer is None
+        assert token_count.count_one(catalog.resolve(pid), ONE, "us-east-1").method == "estimate"
     for e in catalog.CATALOG:
         if e.local_tokenizer:
             assert e.local_tokenizer in local_tokens.RULES and not token_count.has_real_count(e)

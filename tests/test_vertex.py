@@ -582,6 +582,24 @@ def test_the_gemini_roster():
                                      if e.public_id.startswith("gemma-4-") and e.public_id != GEMMA)
     # Only the Gemini 4 models have a count overhead.
     assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON, CARBON}
+    # Calibrated live 2026-12-13 (13 prompt shapes, 2 projects): billed input =
+    # countTokens + 29 + 5 for each content, for all 3 Gemini 4 models. Carbon
+    # was 26 until 2026-12-11; 26 gives a count 3 BELOW the billed value.
+    for m in (HYDROGEN, NEON, CARBON):
+        assert (by_id[m].count_fixed, by_id[m].count_per_message) == (29, 5), m
+
+
+def test_the_gemini_4_count_adds_the_calibrated_overhead(fake, vertex_env):
+    # Vertex countTokens answers 6 for the dev probe prompt; Google billed 40
+    # for it on each Gemini 4 model (dev gateway 2026-12-11, probe 2026-12-13).
+    fake.count = 6
+    msgs = [{"role": "user", "content": "Reply with exactly: vertex ok"}]
+    for m in (HYDROGEN, NEON, CARBON):
+        c = token_count.count_one(entry(m), msgs, "us-east-1", vertex_target=TG)
+        assert (c.input_tokens, c.method) == (40, "vertex_count_tokens_calibrated"), m
+    # A system instruction is one more content: 29 + 5 x 2.
+    sys_msgs = [{"role": "system", "content": "Be brief."}, *msgs]
+    assert token_count.count_one(entry(CARBON), sys_msgs, "us-east-1", vertex_target=TG).input_tokens == 6 + 39
 
 
 def test_gemini_cost_rows():

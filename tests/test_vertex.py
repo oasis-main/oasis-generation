@@ -189,7 +189,7 @@ def test_max_tokens_comes_from_the_profile_and_sampling_is_removed_where_google_
     lite = catalog.resolve(LITE).inference
     _, config = vertex.openai_to_genai({"messages": msgs, "temperature": 0.5, "top_p": 0.5}, lite)
     assert config == {"max_output_tokens": lite.profiles["balanced"].max_tokens,
-                      "thinking_config": {"thinking_level": "MINIMAL"}}
+                      "thinking_config": {"thinking_level": "MINIMAL", "include_thoughts": True}}
     _, config = vertex.openai_to_genai({"messages": msgs, "profile": "deep", "max_completion_tokens": 77}, lite)
     assert config["max_output_tokens"] == 77
 
@@ -311,7 +311,8 @@ def test_stream_gives_openai_chunks_usage_and_the_outcome(fake):
     (call,) = fake.calls
     assert call["model"] == FLASH and fake.targets == [TG]
     assert call["contents"] == [{"role": "user", "parts": [{"text": "hi"}]}]
-    assert call["config"] == {"max_output_tokens": 8192, "thinking_config": {"thinking_level": "MEDIUM"}}
+    assert call["config"] == {"max_output_tokens": 8192,
+                              "thinking_config": {"thinking_level": "MEDIUM", "include_thoughts": True}}
     assert fake.streams[0].closed
 
 
@@ -397,6 +398,36 @@ def test_complete_gives_one_chat_completion(fake):
     assert msg["tool_calls"] == [{"id": "call_77", "type": "function",
                                   "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
                                   "extra_content": {"google": {"thought_signature": SIG_B64}}}]
+
+
+def test_complete_reads_a_stream_so_bytes_flow_while_the_model_thinks(fake):
+    # A non-streamed generate_content sends nothing until the answer is ready, and
+    # the connection is closed after 60 s of silence (probe 2026-12-20).
+    fake.stream_items = [resp([types.Part(text="plan ", thought=True)]),
+                         resp([types.Part(text="step", thought=True)]),
+                         resp([types.Part(text="Hi")], finish="STOP", usage_meta=usage(prompt=5, cand=1, thoughts=9))]
+    out = asyncio.run(vertex.complete(FLASH, {"messages": [{"role": "user", "content": "hi"}]}, TG, FLASH))
+    assert out["choices"][0]["message"] == {"role": "assistant", "content": "Hi", "reasoning_content": "plan step"}
+    assert out["usage"]["completion_tokens"] == 10
+    assert len(fake.streams) == 1 and fake.streams[0].closed
+
+
+def test_the_stream_of_complete_is_closed_when_it_fails(fake):
+    fake.fail_after = 1
+    with pytest.raises(RuntimeError):
+        asyncio.run(vertex.complete(FLASH, {"messages": [{"role": "user", "content": "hi"}]}, TG, FLASH))
+    assert fake.streams[0].closed
+
+
+def test_every_gemini_level_asks_for_thought_summaries():
+    for e in catalog.CATALOG:
+        if e.backend != "vertex" or not (e.inference and e.inference.thinking_levels):
+            continue
+        for effort in e.inference.thinking_levels:
+            _, config = vertex.openai_to_genai(
+                {"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": effort}, e.inference)
+            assert config["thinking_config"]["include_thoughts"] is True, (e.public_id, effort)
+            types.GenerateContentConfig(**config)
 
 
 # ---- project selection (provider cache) and credentials -------------------------------------
@@ -655,7 +686,7 @@ def test_chat_completions_route(vertex_env, fake):
 
     # Gemini 4 Hydrogen is on the roster; the disabled hosted Gemma stays unknown.
     assert svc.post("/v1/chat/completions", json={**req, "model": HYDROGEN}).status_code == 200
-    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM"}
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM", "include_thoughts": True}
     assert svc.post("/v1/chat/completions", json={**req, "model": GEMMA}).status_code == 404
     # No VERTEX_SAFETY_ID_KEY: no label at all (fail closed to "no label").
     assert all("labels" not in c["config"] for c in fake.calls)
@@ -863,13 +894,13 @@ def test_the_browser_stream_sends_no_label_without_the_key(cap, vertex_env, fake
 def test_the_browser_stream_sends_the_level_the_user_set(cap, vertex_env, fake, model, level):  # noqa: F811
     r = cap_client.post("/v1/chat/stream", json=body(model, reasoning_effort=level), headers=auth())
     assert r.status_code == 200, r.text
-    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": level.upper()}
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": level.upper(), "include_thoughts": True}
 
 
 def test_the_browser_stream_uses_the_profile_default_with_no_level(cap, vertex_env, fake):  # noqa: F811
     for extra in ({}, {"reasoning_effort": None}):
         assert cap_client.post("/v1/chat/stream", json=body(HYDROGEN, **extra), headers=auth()).status_code == 200
-        assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM"}   # balanced
+        assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "MEDIUM", "include_thoughts": True}   # balanced
 
 
 @pytest.mark.parametrize("model,level", [(FLASH, "minimal"), (FLASH, "xhigh"), (CARBON, "xhigh"),
@@ -903,9 +934,9 @@ def test_the_service_route_still_moves_a_level_to_the_nearest_accepted_one(verte
     # /v1/chat/completions (bots, OpenAI clients): "max" and "minimal" are not an error.
     req = {"model": CARBON, "messages": [{"role": "user", "content": "hi"}]}
     assert svc.post("/v1/chat/completions", json={**req, "reasoning_effort": "max"}).status_code == 200
-    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "HIGH"}
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "HIGH", "include_thoughts": True}
     assert svc.post("/v1/chat/completions", json={**req, "reasoning_effort": "minimal"}).status_code == 200
-    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "LOW"}
+    assert fake.calls[-1]["config"]["thinking_config"] == {"thinking_level": "LOW", "include_thoughts": True}
 
 
 # ---- Gemma 4 26B hosted by Google ---------------------------------------------------------------

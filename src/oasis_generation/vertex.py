@@ -438,7 +438,13 @@ def openai_to_genai(
     config: dict[str, Any] = {"max_output_tokens": max_tokens}
     level = _thinking_level(body, defaults)
     if level:
-        config["thinking_config"] = {"thinking_level": level}
+        # include_thoughts: Google then sends thought summaries while the model
+        # thinks. Without them the connection carries no byte until the answer
+        # starts, and it is closed after 60 s of silence ("Server disconnected
+        # without sending a response"; probe 2026-12-20 on gemini-4-neon HIGH:
+        # 60.1 s and 0 chunks without, 138.8 s and 32 chunks, largest gap 5.9 s,
+        # with). The summaries go to the caller as reasoning_content (_Reader).
+        config["thinking_config"] = {"thinking_level": level, "include_thoughts": True}
     if safety_id:
         config["labels"] = {SAFETY_LABEL: safety_id}
     if system:
@@ -595,18 +601,35 @@ async def complete(
     defaults: "InferenceDefaults | None" = None,
     safety_id: str | None = None,
 ) -> dict:
-    """Non-streaming completion as an OpenAI chat.completion object."""
+    """Non-streaming completion as an OpenAI chat.completion object.
+
+    The upstream call is a STREAM that is folded here: a non-streamed
+    generate_content sends no byte until the whole answer is ready, and a
+    model that thinks for more than 60 s then loses the connection (see
+    openai_to_genai, include_thoughts)."""
     contents, config = openai_to_genai(body, defaults, safety_id)
+    reader = _Reader()
+    deltas: list[dict] = []
+    upstream = None
     try:
-        resp = await _client(tg).aio.models.generate_content(model=model_id, contents=contents, config=config)
+        upstream = await _client(tg).aio.models.generate_content_stream(
+            model=model_id, contents=contents, config=config)
+        async for resp in upstream:
+            deltas.extend(reader.deltas(resp))
     except Exception:
         logger.exception("vertex complete() failed model_id=%s public_id=%s project=%s", model_id, public_id, tg.project)
         raise
-    reader = _Reader()
+    finally:
+        aclose = getattr(upstream, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 - closing a finished stream must not raise
+                pass
     text: list[str] = []
     reasoning: list[str] = []
     tool_calls: list[dict] = []
-    for delta in reader.deltas(resp):
+    for delta in deltas:
         if "content" in delta:
             text.append(delta["content"])
         elif "reasoning_content" in delta:

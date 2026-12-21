@@ -290,8 +290,12 @@ def _include_locked(request: Request) -> bool:
 
 
 def _servable(entry: CatalogEntry, settings: Settings) -> bool:
-    """False for a Vertex model while no Vertex project is configured: the model
-    is then not listed and answers 404, like a disabled model."""
+    """False for a Vertex model while no Vertex project is configured, and for a
+    self-hosted runner model while no runner address is set (the cloud gateways,
+    until the on-demand runner works there). The model is then not listed and
+    answers 404, like a disabled model."""
+    if entry.backend == "runner":
+        return settings.runner_configured
     return entry.backend != "vertex" or vertex.configured(settings)
 
 

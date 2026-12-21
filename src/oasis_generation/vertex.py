@@ -586,6 +586,63 @@ class _Reader:
         return _finish_reason(self.stop_reason, self.tool_calls > 0)
 
 
+# ---- failure record ---------------------------------------------------------------------
+
+# Longest Google error text kept in the usage ledger. The text names the fault
+# ("Requests ending with a model turn are not supported."); a cap keeps a long
+# validation message from growing the ledger.
+ERROR_TEXT_MAX = 500
+# Part kinds that request_shape() names. Anything else is "other".
+_SHAPE_KINDS = ("function_call", "function_response", "inline_data")
+
+
+def upstream_status(exc: BaseException) -> int:
+    """The HTTP status Google answered with (google.genai APIError.code), else
+    502 for a failure with no upstream status (credentials, network, SDK)."""
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, int) and 400 <= code <= 599 else 502
+
+
+def error_text(exc: BaseException) -> str:
+    return str(exc)[:ERROR_TEXT_MAX]
+
+
+def request_shape(contents: list[dict] | None) -> list[dict]:
+    """Role and part kinds of the Gemini `contents`, with part sizes only.
+
+    For a failed request, so a shape fault ("Requests ending with a model turn")
+    can be read after the fact. Never the text, tool names, tool arguments or
+    tool results: a kind and a size (characters of text, bytes of JSON or of
+    inline data) for each part."""
+    shape: list[dict] = []
+    for content in contents or []:
+        parts: list[list] = []
+        for part in content.get("parts") or []:
+            if part.get("text") is not None:
+                kind, size = ("thought" if part.get("thought") else "text"), len(str(part["text"]))
+            else:
+                kind = next((k for k in _SHAPE_KINDS if part.get(k) is not None), "other")
+                value = part.get(kind) if kind != "other" else None
+                if kind == "inline_data":
+                    data = (value or {}).get("data") or b""
+                    size = len(data)
+                elif kind == "function_call":
+                    size = len(json.dumps((value or {}).get("args") or {}, default=str))
+                elif kind == "function_response":
+                    size = len(json.dumps((value or {}).get("response") or {}, default=str))
+                else:
+                    size = 0
+            parts.append([kind, size])
+        shape.append({"role": str(content.get("role")), "parts": parts})
+    return shape
+
+
+def shape_text(shape: list[dict]) -> str:
+    """One log field: `user[text:54] model[function_call:75,function_call:49]`."""
+    return " ".join(
+        f"{c['role']}[{','.join(f'{k}:{n}' for k, n in c['parts'])}]" for c in shape) or "-"
+
+
 def _log_outcome(model_id: str, public_id: str, reader: _Reader, streamed: bool) -> None:
     output_tokens = (reader.usage or {}).get("completion_tokens")
     level = logging.INFO if reader.stop_reason in _NORMAL_STOP and output_tokens else logging.WARNING
@@ -616,8 +673,10 @@ async def complete(
             model=model_id, contents=contents, config=config)
         async for resp in upstream:
             deltas.extend(reader.deltas(resp))
-    except Exception:
-        logger.exception("vertex complete() failed model_id=%s public_id=%s project=%s", model_id, public_id, tg.project)
+    except Exception as exc:
+        logger.exception(
+            "vertex complete() failed model_id=%s public_id=%s project=%s status=%s shape=%s",
+            model_id, public_id, tg.project, upstream_status(exc), shape_text(request_shape(contents)))
         raise
     finally:
         aclose = getattr(upstream, "aclose", None)
@@ -704,7 +763,9 @@ async def stream(
 
     yield _sse(base({"role": "assistant"}))
     failed = False
+    failure: dict = {}
     upstream = None
+    contents: list[dict] | None = None
     try:
         contents, config = openai_to_genai(body, defaults, safety_id)
         upstream = await _client(tg).aio.models.generate_content_stream(
@@ -713,7 +774,15 @@ async def stream(
             for delta in reader.deltas(resp):
                 yield _sse(stamp(base(delta)))
     except Exception as exc:  # noqa: BLE001 - surface upstream errors into the stream
-        logger.exception("vertex stream() failed model_id=%s public_id=%s project=%s", model_id, public_id, tg.project)
+        # For the usage ledger (main._logged_stream): Google's status and error
+        # text, and the role/part shape of the request (no content). The HTTP
+        # status of this response is already 200 (the role chunk went out), so
+        # the ledger row is where the failure must be visible.
+        shape = request_shape(contents)
+        failure = {"upstream_status": upstream_status(exc), "error": error_text(exc), "request_shape": shape}
+        logger.exception(
+            "vertex stream() failed model_id=%s public_id=%s project=%s status=%s shape=%s",
+            model_id, public_id, tg.project, failure["upstream_status"], shape_text(shape))
         failed = True
         reader.stop_reason = "gateway_error"
         err = base({}, "stop") | {"error": str(exc)}
@@ -730,7 +799,10 @@ async def stream(
 
     finish = "stop" if failed else reader.finish_reason
     if outcome is not None:
-        outcome.update(stop_reason=reader.stop_reason, finish_reason=finish, usage=reader.usage)
+        # The client's last chunk keeps finish_reason "stop" (openclaw and the
+        # browser stream read it); the ledger row says "error".
+        outcome.update(stop_reason=reader.stop_reason, finish_reason="error" if failed else finish,
+                       usage=reader.usage, **failure)
     if not failed:
         _log_outcome(model_id, public_id, reader, streamed=True)
     final = base({}, finish)

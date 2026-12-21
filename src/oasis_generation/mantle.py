@@ -17,7 +17,11 @@ Full modality (all verified live 2026-07-24):
     role "tool" results -> `function_call_output` items; response `function_call`
     output -> OpenAI tool_calls.
 `store` is forced False so prompts/responses are not persisted by the platform.
-Streaming is a single-chunk fake-stream (true token streaming is a follow-up).
+The upstream call is always a Responses stream (`stream: true`), read to the
+final event. A non-streamed call sends no byte while the model thinks, and the
+far side closes a silent connection after 60 s (probe 2026-12-20). The stream
+sends an event at least every few seconds. The client-facing `stream()` is still
+a single-chunk fake-stream (true token streaming is a follow-up).
 """
 
 from __future__ import annotations
@@ -339,6 +343,36 @@ def responses_to_openai(resp: dict, public_id: str, completion_id: str, created:
     }
 
 
+_FINAL_EVENTS = {"response.completed", "response.incomplete"}
+
+
+async def _read_final_event(resp: httpx.Response, public_id: str) -> dict:
+    """Read a Responses SSE stream; return the response object of the final
+    event. `response.completed` and `response.incomplete` carry the full
+    response (status, output, usage), the same shape as the non-streamed JSON.
+    `response.failed` and `error` raise, as an HTTP error does."""
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        raw = line[5:].strip()
+        if not raw or raw == "[DONE]":
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        etype = event.get("type")
+        if etype in _FINAL_EVENTS:
+            return event.get("response") or {}
+        if etype in ("response.failed", "error"):
+            err = (event.get("response") or {}).get("error") or event.get("error") or event
+            text = json.dumps(err)[:300]
+            logger.error("mantle complete() stream %s for %s: %s", etype, public_id, text)
+            raise RuntimeError(f"bedrock-mantle {etype}: {text}")
+    logger.error("mantle complete() stream ended without a final event for %s", public_id)
+    raise RuntimeError("bedrock-mantle stream ended without a final event")
+
+
 async def complete(
     model_id: str, body: dict, region: str, public_id: str,
     defaults: "InferenceDefaults | None" = None,
@@ -347,16 +381,23 @@ async def complete(
     """`project`: the Mantle project id for the OpenAI-Project header, or None
     (GEN-016; retention.mantle_project)."""
     payload = openai_to_responses(model_id, body, defaults)
+    # Always stream upstream: see the module docstring (60 s idle close).
+    payload["stream"] = True
     data = json.dumps(payload)
     url = _endpoint(region)
     headers = _sign(url, data, region, project)
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as client:
-        resp = await client.post(url, content=data, headers=headers)
-    if resp.status_code >= 400:
-        logger.error("mantle complete() %s for %s: %s", resp.status_code, public_id, resp.text[:300])
-        raise RuntimeError(f"bedrock-mantle {resp.status_code}: {resp.text[:300]}")
-    out = responses_to_openai(resp.json(), public_id, f"chatcmpl-{uuid.uuid4().hex}", int(time.time()))
-    rid = resp.headers.get("x-amzn-requestid") or resp.headers.get("x-request-id")
+        async with client.stream("POST", url, content=data, headers=headers) as resp:
+            if resp.status_code >= 400:
+                text = (await resp.aread()).decode("utf-8", "replace")
+                logger.error("mantle complete() %s for %s: %s", resp.status_code, public_id, text[:300])
+                raise RuntimeError(f"bedrock-mantle {resp.status_code}: {text[:300]}")
+            if "text/event-stream" in resp.headers.get("content-type", ""):
+                final = await _read_final_event(resp, public_id)
+            else:  # a plain JSON body (the upstream ignored `stream`)
+                final = json.loads(await resp.aread())
+            rid = resp.headers.get("x-amzn-requestid") or resp.headers.get("x-request-id")
+    out = responses_to_openai(final, public_id, f"chatcmpl-{uuid.uuid4().hex}", int(time.time()))
     if rid:
         out["upstream_request_id"] = rid
     choice = out["choices"][0]

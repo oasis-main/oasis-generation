@@ -254,3 +254,113 @@ def test_image_url_content_becomes_input_image():
         {"type": "input_text", "text": "what is this?"},
         {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
     ]
+
+
+# ---- complete(): the upstream call is a Responses stream (60 s idle close) -------------------
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+from botocore.credentials import Credentials  # noqa: E402
+
+_FINAL = {
+    "status": "completed",
+    "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "role": "assistant",
+         "content": [{"type": "output_text", "text": "ANSWER: 7"}]},
+    ],
+    "usage": {"input_tokens": 11, "output_tokens": 222, "total_tokens": 233},
+}
+
+
+def _sse_body(*events) -> bytes:
+    return b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events)
+
+
+def _run_complete(monkeypatch, handler):
+    seen = {}
+
+    class _S:
+        def get_credentials(self):
+            return Credentials("AKIDEXAMPLE", "secret")
+
+    def wrapped(req):
+        seen["payload"] = json.loads(req.content)
+        return handler(req)
+
+    monkeypatch.setattr(mantle, "_session", lambda: _S())
+    real = httpx.AsyncClient
+    monkeypatch.setattr(mantle.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(wrapped), **kw))
+    out = asyncio.run(mantle.complete(
+        "openai.gpt-6.2-sol", {"messages": [{"role": "user", "content": "x"}]},
+        "us-east-1", "gpt-6.2-sol"))
+    return out, seen
+
+
+def test_complete_asks_for_a_stream_and_reads_the_final_event(monkeypatch):
+    def handler(req):
+        body = _sse_body(
+            {"type": "response.created", "response": {"status": "in_progress"}},
+            {"type": "response.output_item.added", "item": {"type": "reasoning"}},
+            {"type": "response.output_text.delta", "delta": "ANSWER: 7"},
+            {"type": "response.completed", "response": _FINAL},
+        )
+        return httpx.Response(200, content=body, headers={
+            "content-type": "text/event-stream", "x-amzn-requestid": "rid-1"})
+
+    out, seen = _run_complete(monkeypatch, handler)
+    assert seen["payload"]["stream"] is True
+    choice = out["choices"][0]
+    assert choice["message"]["content"] == "ANSWER: 7"
+    assert choice["finish_reason"] == "stop"
+    assert out["usage"]["completion_tokens"] == 222
+    assert out["upstream_request_id"] == "rid-1"
+
+
+def test_complete_incomplete_event_maps_to_length(monkeypatch):
+    final = {**_FINAL, "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+
+    def handler(req):
+        return httpx.Response(200, content=_sse_body({"type": "response.incomplete", "response": final}),
+                              headers={"content-type": "text/event-stream"})
+
+    out, _ = _run_complete(monkeypatch, handler)
+    assert out["choices"][0]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error"}}},
+    {"type": "error", "code": "rate_limit", "message": "slow down"},
+])
+def test_complete_failed_stream_event_raises(monkeypatch, event):
+    def handler(req):
+        return httpx.Response(200, content=_sse_body(event), headers={"content-type": "text/event-stream"})
+
+    with pytest.raises(RuntimeError, match=f"bedrock-mantle {event['type']}"):
+        _run_complete(monkeypatch, handler)
+
+
+def test_complete_stream_without_a_final_event_raises(monkeypatch):
+    def handler(req):
+        return httpx.Response(200, content=_sse_body({"type": "response.created", "response": {}}),
+                              headers={"content-type": "text/event-stream"})
+
+    with pytest.raises(RuntimeError, match="without a final event"):
+        _run_complete(monkeypatch, handler)
+
+
+def test_complete_accepts_a_plain_json_body(monkeypatch):
+    out, _ = _run_complete(monkeypatch, lambda req: httpx.Response(200, json=_FINAL))
+    assert out["choices"][0]["message"]["content"] == "ANSWER: 7"
+
+
+def test_complete_http_error_still_raises(monkeypatch):
+    def handler(req):
+        return httpx.Response(401, json={"error": {"code": "access_denied"}})
+
+    with pytest.raises(RuntimeError, match="bedrock-mantle 401"):
+        _run_complete(monkeypatch, handler)

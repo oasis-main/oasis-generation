@@ -175,6 +175,7 @@ def _record_usage(
     origin_client: str | None = None,
     stop_reason: str | None = None, finish_reason: str | None = None,
     rc: str | None = None,
+    error: str | None = None, request_shape: list | None = None,
 ) -> None:
     # Service spend pool: every service-token call recorded here is counted.
     try:
@@ -184,7 +185,7 @@ def _record_usage(
         pass
     _record_usage_raw(
         client, entry.public_id, entry.backend, usage, streamed, status, origin_client,
-        stop_reason, finish_reason, rc,
+        stop_reason, finish_reason, rc, error, request_shape,
     )
 
 
@@ -193,6 +194,7 @@ def _record_usage_raw(
     origin_client: str | None = None,
     stop_reason: str | None = None, finish_reason: str | None = None,
     rc: str | None = None,
+    error: str | None = None, request_shape: list | None = None,
 ) -> None:
     """Append one usage record. Never raises: a cost-ledger write must not be
     able to fail a model call the caller is waiting on."""
@@ -239,6 +241,13 @@ def _record_usage_raw(
         # GEN-016: the caller's effective retention class (a class name only).
         if rc:
             rec["rc"] = rc
+        # A failed upstream call (vertex stream, 2026-12-21): the provider's
+        # error text (vertex.ERROR_TEXT_MAX characters) and the role/part shape
+        # of the request -- kinds and sizes, no content. Only on failed rows.
+        if error is not None:
+            rec["error"] = error
+        if request_shape is not None:
+            rec["request_shape"] = request_shape
         path = USAGE_LOG
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
@@ -611,10 +620,15 @@ def _logged_stream(
                 yield chunk
         finally:
             o = outcome or {}
-            _record_usage(client_name, entry, o.get("usage"), streamed=True, status=200,
+            # A backend that failed after the 200 went out puts Google's status
+            # in "upstream_status" (vertex.stream); the row records that status,
+            # not the 200 the client saw.
+            _record_usage(client_name, entry, o.get("usage"), streamed=True,
+                          status=o.get("upstream_status") or 200,
                           origin_client=origin,
                           stop_reason=o.get("stop_reason"),
-                          finish_reason=o.get("finish_reason"), rc=rc)
+                          finish_reason=o.get("finish_reason"), rc=rc,
+                          error=o.get("error"), request_shape=o.get("request_shape"))
 
     return StreamingResponse(recorded(), media_type="text/event-stream")
 

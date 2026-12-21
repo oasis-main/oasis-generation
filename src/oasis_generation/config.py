@@ -180,6 +180,15 @@ class Settings(BaseSettings):
     model_config = {"env_prefix": "OASIS_GENERATION_", "populate_by_name": True}
 
     @property
+    def runner_configured(self) -> bool:
+        """True when the self-hosted runner address is set on purpose (env
+        OASIS_GENERATION_UPSTREAM_BASE_URL, or an argument). The Mac compose
+        file sets it. The cloud gateways do not set it until an on-demand
+        runner (Modal, Scaleway) works there, so the runner models (backend
+        "runner") are not listed there and answer 404."""
+        return "upstream_base_url" in self.model_fields_set
+
+    @property
     def capability_enabled(self) -> bool:
         return self.auth_mode in ("capability", "both")
 

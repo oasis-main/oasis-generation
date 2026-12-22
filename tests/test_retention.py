@@ -398,6 +398,8 @@ EXPECTED = {
     "claude-opus-5-5": "zero", "claude-sonnet-5": "zero", "claude-haiku-4-5": "zero",
     # Prod probe 2026-12-18: Converse succeeded under account mode `none`.
     "claude-sonnet-5-5": "zero", "claude-haiku-5-5": "zero", "claude-sonnet-4-6": "zero",
+    # Prod probe 2026-12-22: Converse succeeded under account mode `none`.
+    "claude-sonnet-5-6": "zero",
     "glm-5": "zero", "nova-2-lite": "zero",
     "grok-4.7": "zero", "kimi-k3.1": "zero", "deepseek-v3.2": "zero", "minimax-m2.5": "zero",
     "mistral-large-3": "zero", "devstral-2": "zero", "qwen3-next-80b": "zero",

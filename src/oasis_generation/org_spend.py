@@ -65,6 +65,7 @@ PROVIDER_COST_PER_1M: dict[str, dict[str, float]] = {
     "claude-opus-4-7": _row(5.50, 27.50, 6.875, 0.55),
     "claude-opus-4-6": _row(5.50, 27.50, 6.875, 0.55),
     "claude-sonnet-5-5": _row(2.20, 11.00, 2.75, 0.11),
+    "claude-sonnet-5-6": _row(2.20, 11.00, 2.75, 0.11),  # Bedrock offer 2026-12-22, same as 5.5
     "claude-sonnet-5": _row(2.20, 11.00, 2.75, 0.22),
     "claude-sonnet-4-6": _row(3.30, 16.50, 4.125, 0.33),
     "claude-sonnet-4-5": _row(3.30, 16.50, 4.125, 0.33),

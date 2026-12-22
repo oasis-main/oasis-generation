@@ -516,6 +516,27 @@ CATALOG: list[CatalogEntry] = [
         "by an admin principal as Opus 5.5; the invoker keeps no marketplace rights.",
     ),
     CatalogEntry(
+        public_id="claude-sonnet-5-6",
+        provider="anthropic",
+        upstream_id="us.anthropic.claude-sonnet-5-6",
+        tier="bedrock",
+        enabled=True,
+        client_tools=True,  # probe_client_tools.py PASS 2026-12-22
+        # Billed Converse inputTokens equal those of Sonnet 5.5 (17/17 and 42/42,
+        # dev us-east-1, 2026-12-22), and Sonnet 5.5 equals the Opus 5.5 count.
+        count_with="claude-opus-5-5",
+        backend="bedrock",
+        # Prod probe 2026-12-22: a Converse call under account mode `none`
+        # returned end_turn. The model allows `none` -> zero.
+        min_class="zero",
+        inference=_adaptive_claude("high"),
+        notes="Anthropic Claude Sonnet 5.6 via Bedrock (added 2026-12-22; Marketplace "
+        "agreements accepted in dev and prod the same day). Inference policy mirrors Sonnet "
+        "5.5. Price (us. profile, Bedrock offer): 2.20 / 11.00 per 1M tokens in / out, cache "
+        "write 2.75, cache read 0.11, the same as Sonnet 5.5. Claude Opus 5.6 is not added: "
+        "Bedrock refuses it under mode `none` (prod) and mode `default` (dev).",
+    ),
+    CatalogEntry(
         public_id="claude-haiku-5-5",
         provider="anthropic",
         upstream_id="us.anthropic.claude-haiku-5-5",

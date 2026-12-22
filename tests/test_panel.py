@@ -553,7 +553,7 @@ def test_a_bad_sister_is_refused(monkeypatch, sister):
 
 def test_every_count_with_names_a_directly_countable_claude_model():
     sisters = {e.public_id: e.count_with for e in catalog.CATALOG if e.count_with}
-    assert sisters == {SONNET: OPUS, HAIKU: OPUS}
+    assert sisters == {SONNET: OPUS, HAIKU: OPUS, "claude-sonnet-5-6": OPUS}
     for model, sister in sisters.items():
         assert token_count.has_real_count(catalog.resolve(model))
         assert token_count.count_route(catalog.resolve(model)).public_id == sister

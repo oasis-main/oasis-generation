@@ -17,3 +17,7 @@ state/
 .terraform/
 *.tfstate
 *.tfstate.*
+
+# Private planning boards and editor state stay out of this public repository.
+.swarm/
+.vscode/

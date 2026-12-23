@@ -1,6 +1,6 @@
 """POST /v1/chat/panel: the O-X AI model panel (one prompt, 2..N models in parallel).
 
-Design: oasis-cloud .swarm/OX_AI_MODEL_PANEL_DESIGN.md (beta plan phase 3 step 7,
+Design: private planning notes (beta plan phase 3 step 7,
 decisions D8, D11, D12).
 
 One request carries N models. The gateway runs N upstream calls in parallel and
@@ -18,14 +18,14 @@ prompt whose input count for each model is not larger than the count auth
 priced, and each panel token only one time. All these checks happen before the
 first upstream call.
 
-Input count (Mike, 2026-12-09): the browser first calls POST /v1/chat/panel/count.
+Input count (decided 2026-12-09): the browser first calls POST /v1/chat/panel/count.
 The gateway counts the input tokens of each model (token_count.py: Bedrock
 CountTokens for Claude, else a labeled estimate) and auth prices exactly those
 counts. This route counts again and refuses a larger count (403
 panel_grant_mismatch). A count that fails refuses the panel (503
 token_count_unavailable): fail closed.
 
-Hard stop on output (Mike, 2026-12-08): auth prices max_tokens[model] output
+Hard stop on output (decided 2026-12-08): auth prices max_tokens[model] output
 tokens for each model at that model's own output rate, and this route sends
 exactly that value upstream as the output limit. The value may not be larger
 than the model's catalog default (CatalogEntry.default_max_tokens). So the

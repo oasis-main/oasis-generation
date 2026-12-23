@@ -1,6 +1,6 @@
 """Stop reasons reach the client, the log and the usage ledger (2026-10-18).
 
-On 2026-10-17 Nimbus's reviewer judge got empty replies and denied 4 calls.
+On 2026-10-17 a fleet bot's reviewer judge got empty replies and denied 4 calls.
 Bedrock had returned stopReason "content_filtered" with 0 output tokens; the
 gateway recorded that nowhere. These tests pin the raw stop reason to the
 response, the WARNING log line and the /usage ledger row, streamed or not.

@@ -131,7 +131,7 @@ def _resolve_inference(
 # _finish_reason) and the raw value rides on the response as
 # "upstream_stop_reason".
 #
-# WHY (2026-10-17): Nimbus's reviewer judge got 4 empty replies in a row and
+# WHY (2026-10-17): a fleet bot's reviewer judge got 4 empty replies in a row and
 # denied 4 reach_send calls. Bedrock had returned stopReason
 # "content_filtered" with 0 output tokens; the gateway mapped it correctly but
 # recorded it nowhere, so the cause took a full replay to find.
@@ -391,7 +391,7 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 # Prompt caching (2026-10-01). Converse caches ONLY up to an explicit
 # `cachePoint` block, and an OpenAI chat body carries no such marker, so before
 # this the gateway sent every fleet turn uncached: September dev Bedrock was
-# ~$1,001 of input against $0.02 of cache reads (Yes Man's Cost Explorer pull).
+# ~$1,001 of input against $0.02 of cache reads (AWS Cost Explorer).
 # Claude on Bedrock allows up to 4 cache points; the gateway places 3, matching
 # Anthropic's prefix order tools -> system -> messages:
 #   1. end of the tool list    (stable for a bot's whole life)
@@ -421,8 +421,8 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 # than 5 minutes; Bedrock's entry has expired by then (unavoidable), but the
 # gate ALSO forgot the prefix, so the first call after the gap got no point
 # (full prompt at 1x, nothing written) and the SECOND call wrote the full prompt
-# at 1.25x; only the third read it. On 2 Dec those pairs were 64% of House's and
-# 81% of Hello World's uncached prompt tokens. Whether a prefix RECURS is a
+# at 1.25x; only the third read it. On 2 Dec those pairs were 64% and 81% of the
+# uncached prompt tokens of two fleet bots. Whether a prefix RECURS is a
 # property of the client, not of the cache, so the gate now remembers prefixes
 # for hours: after a gap the first call writes and the second reads.
 #
@@ -720,7 +720,7 @@ def _usage(u: dict | None) -> dict:
     # inputTokens excludes them), with the cached share in prompt_tokens_details.
     # openclaw reads only these two fields, so before 2026-10-03 a cached
     # 220K-token turn looked like a 6-token prompt to the sleep-cycle
-    # context-nap, which therefore never fired (same fix as the Kaizen shim).
+    # context-nap, which therefore never fired (same fix as an earlier client-side shim).
     return {
         "prompt_tokens": (u.get("inputTokens", 0) or 0) + read + write,
         "completion_tokens": u.get("outputTokens", 0),

@@ -382,7 +382,7 @@ def test_grants_expire():
     assert g.use("a", 1400)
 
 
-# ---- input-token counts (token_count.py; Mike 2026-12-09) ----------------------------------
+# ---- input-token counts (token_count.py; decided 2026-12-09) ----------------------------------
 
 COUNT_MSGS = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Compare two plans."}]
 

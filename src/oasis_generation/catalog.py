@@ -1,6 +1,6 @@
 """Model catalog: public model ids -> upstream engine ids, by tier and backend.
 
-Tier sizing and provider economics live in oasis-x/.swarm/GENERATIVE_PLAN.md.
+Tier sizing and provider economics live in private planning notes.
 Only `enabled` models are served; community fine-tunes stay disabled until
 they clear the GEN-002 security/license review.
 
@@ -19,8 +19,7 @@ Backends (GEN-003 provider fanout):
                      never do). See bedrock.py.
   - "bedrock_mantle"— Amazon Bedrock **mantle** endpoint via the OpenAI Responses
                      API (GPT-5.6-sol). NOT Converse. `base_url` is the mantle
-                     endpoint. Backend module not built yet — entries stay
-                     disabled (design doc §2.4).
+                     endpoint. Backend module: mantle.py.
   - "vertex"       — Google Vertex AI through the `google-genai` SDK (Gemini).
                      `upstream_id` is the Vertex model id. Auth is Workload
                      Identity Federation from the gateway's AWS role, or
@@ -68,7 +67,7 @@ class InferenceDefaults(BaseModel):
 
     Single source of truth for how each model is asked to think and sample, so
     the whole fleet inherits consistent, *valid* settings (every request funnels
-    through the gateway). See oasis-x/.swarm/GENERATIVE_BEDROCK_INFERENCE_DESIGN.md.
+    through the gateway).
 
     thinking:
       "adaptive"  — adaptive-thinking Claude (Opus 4.8, Sonnet 5): the gateway
@@ -142,7 +141,7 @@ def _gemini_thinking(
     levels: tuple[str, ...], fast: str, balanced: str, deep: str, *, sampling: bool = True,
 ) -> InferenceDefaults:
     """Inference policy for Gemini on Vertex AI: the profile sets the Gemini
-    `thinking_level` (Mike, 2026-12-10). Thinking tokens are billed as output
+    `thinking_level` (decided 2026-12-10). Thinking tokens are billed as output
     and count in max_tokens. `levels` = the values the model accepts, lowest
     first. `sampling` False: Google ignores temperature and top_p on the model."""
     return InferenceDefaults(
@@ -408,8 +407,8 @@ CATALOG: list[CatalogEntry] = [
         min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 5 via Bedrock (added 2026-08-24, ADM-048). Until "
-        "now Opus 5 was reachable ONLY by Nimbus, which carries a direct amazon-bedrock "
-        "provider on Mike's personal IAM key; the other six bots had no route to it at "
+        "now Opus 5 was reachable ONLY by one bot with a direct amazon-bedrock "
+        "provider on a personal IAM key; the other bots had no route to it at "
         "all and `claude-opus-5` 404'd here. Serving it through the gateway puts every "
         "bot on one metered path and off per-bot AWS credentials. Inference policy "
         "mirrors Opus 4.8 (adaptive thinking, temperature removed). Upstream verified "
@@ -622,8 +621,8 @@ CATALOG: list[CatalogEntry] = [
     # gpt-5.5 are covered by gpt-5.6-luna/terra/sol on bedrock_mantle.
     #
     # NOTE this does NOT touch tools.media.video, which reaches Google from the
-    # bot side (models.providers.google), not through this catalog. Nimbus and
-    # Hello World still hold GEMINI_API_KEY for that one capability.
+    # bot side (models.providers.google), not through this catalog. Two bots
+    # still hold GEMINI_API_KEY for that one capability.
     # The two Claude models the bots reached through the ANTHROPIC key are
     # served here from Bedrock instead — same models, one billing relationship,
     # and they land in the same CUR the digest already breaks down by model.
@@ -1070,12 +1069,12 @@ CATALOG: list[CatalogEntry] = [
         "0.11 / 0.55 per 1M tokens in / out.",
     ),
     # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
-    # Roster (Mike, 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,
+    # Roster (decided 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,
     # gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon. Not gemini-4-argon
-    # (deprecated). Prices: .swarm/GEMINI_VERTEX_PRICE_COMPARISON.md.
+    # (deprecated).
     # Live on dev through Workload Identity Federation since 2026-12-10.
     #
-    # Class: ONE rule for all Google models (Mike, 2026-12-10: each model goes
+    # Class: ONE rule for all Google models (decided 2026-12-10: each model goes
     # in the lowest class its terms permit). Contract today: online terms, no
     # Cloud Master Agreement. Google abuse-monitoring page, read 2026-12-10:
     #   - standard models: Google logs a FLAGGED prompt for up to 90 days;
@@ -1091,11 +1090,11 @@ CATALOG: list[CatalogEntry] = [
     # days, not only flagged content) is inside "the host keeps content for
     # abuse checks". With a Cloud Master Agreement: standard -> RC Zero,
     # Frontier -> RC Delinked (the 30-day log stays, no human review).
-    # DECIDED (Mike, 2026-12-10): all Gemini models are RC Delinked. The strict
+    # DECIDED (2026-12-10): all Gemini models are RC Delinked. The strict
     # reading of the Bedrock boundary (staff review = RC Contribute, as for
     # Fable) was the other option; it would move all five models together.
     #
-    # Thinking level by profile (Mike, 2026-12-10): fast / balanced / deep set
+    # Thinking level by profile (decided 2026-12-10): fast / balanced / deep set
     # the Gemini `thinking_level`; an explicit reasoning_effort wins (the user
     # sets it in the interface or through the API). The values
     # each model accepts were probed live on 2026-12-10 (a value outside the
@@ -1165,7 +1164,7 @@ CATALOG: list[CatalogEntry] = [
         # XHIGH only on an explicit reasoning_effort xhigh or max.
         inference=_gemini_thinking(("low", "medium", "high", "xhigh"), "low", "medium", "high",
                                    sampling=False),
-        notes="Google Gemini 4 Hydrogen on Vertex AI. Enabled 2026-12-10 (Mike). Not a Google "
+        notes="Google Gemini 4 Hydrogen on Vertex AI. Enabled 2026-12-10. Not a Google "
         "Frontier Model (abuse-monitoring page, 2026-12-10) -> RC Delinked like Gemini 3.x. "
         "Context 1,048,576 (input and output together), 65,536 output for one segment. "
         "Thinking level by profile: fast=LOW, balanced=MEDIUM, deep=HIGH (the Google "
@@ -1187,7 +1186,7 @@ CATALOG: list[CatalogEntry] = [
         count_per_message=5,
         inference=_gemini_thinking(("low", "medium", "high", "xhigh"), "low", "medium", "high",
                                    sampling=False),
-        notes="Google Gemini 4 Neon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
+        notes="Google Gemini 4 Neon on Vertex AI. Enabled 2026-12-10. A Google Frontier "
         "Model: Google logs every prompt and response for up to 30 days (automated abuse "
         "checks) and, on the online terms, staff can assess a flagged prompt, as for "
         "the standard Gemini models. RC Delinked by the same rule as those models. "
@@ -1214,7 +1213,7 @@ CATALOG: list[CatalogEntry] = [
         # Accepts LOW / MEDIUM / HIGH (Google default MEDIUM). No XHIGH, no MINIMAL.
         inference=_gemini_thinking(("low", "medium", "high"), "low", "medium", "high",
                                    sampling=False),
-        notes="Google Gemini 4 Carbon on Vertex AI. Enabled 2026-12-10 (Mike). A Google Frontier "
+        notes="Google Gemini 4 Carbon on Vertex AI. Enabled 2026-12-10. A Google Frontier "
         "Model (same logging terms as Neon), RC Delinked by the same rule. Thinking level "
         "by profile: fast=LOW, balanced=MEDIUM (the Google default), deep=HIGH. Requests "
         "for the deprecated gemini-4-argon go to this model at Google from 2026-12-15; "
@@ -1233,7 +1232,7 @@ CATALOG: list[CatalogEntry] = [
         # Service Terms section 5, last modified 2026-12-07): no data
         # processing terms, "Customer should not use Pre-GA Offerings to process
         # personal data", no SLA, and Google can stop the offering with no
-        # notice. Chat prompts hold personal data. Mike decides; to enable, set
+        # notice. Chat prompts hold personal data. The operator decides; to enable, set
         # enabled=True (everything else is in place and was tested live).
         enabled=False,
         backend="vertex",
@@ -1264,7 +1263,7 @@ CATALOG: list[CatalogEntry] = [
         notes="Direct OpenAI GPT-5. Disabled by default (keeps the fleet on the single "
         "oasis-dev Bedrock key); enable + provide OPENAI_API_KEY to the gateway to use.",
     ),
-    # Staged for the provider-key consolidation (Mike, 2026-07-18): the fleet's
+    # Staged for the provider-key consolidation (2026-07-18): the fleet's
     # OpenAI / Google / Anthropic keys move OFF the bots and onto the gateway, so
     # bot egress can collapse to gateway + Telegram (the GEN-003 interlock) and the
     # per-bot `origins.exclude` for provider hosts becomes unnecessary. Left

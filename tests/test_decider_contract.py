@@ -296,7 +296,7 @@ def test_real_image_refused_the_pre_fix_request():
 
 # ---- 4. question sets: one call, many typed questions -------------------------------
 
-STATE = {"bot": "house", "tool": "exec", "family": "shell", "target": "(none)",
+STATE = {"bot": "alpha", "tool": "exec", "family": "shell", "target": "(none)",
          "params": '{"command": "git status"}', "operator_request": "Check the state of the repo."}
 
 

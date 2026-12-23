@@ -1,4 +1,4 @@
-"""Input-token counts for the model panel's cap check (Mike, 2026-12-09: no
+"""Input-token counts for the model panel's cap check (decided 2026-12-09: no
 4-characters-per-token estimate where a real count exists).
 
 Claude on Bedrock (provider "anthropic", backend "bedrock"): a real count, in

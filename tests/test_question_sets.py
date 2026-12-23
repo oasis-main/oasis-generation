@@ -18,7 +18,7 @@ from oasis_generation.xservice import (OUT_OF_SCOPE, REVIEWER_TOOLCALL, DeciderS
                                        QuestionSet, QuestionSets, TypedQuestions, XService, http_caller,
                                        typed_answer)
 
-STATE = {"bot": "house", "tool": "exec", "family": "shell", "target": "(none)",
+STATE = {"bot": "alpha", "tool": "exec", "family": "shell", "target": "(none)",
          "params": '{"command": "git status"}', "operator_request": "Check the state of the repo."}
 RID = REVIEWER_TOOLCALL.id
 

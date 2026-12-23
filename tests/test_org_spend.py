@@ -214,7 +214,7 @@ class _FakeConverse:
 @pytest.fixture
 def svc(monkeypatch, tmp_path):
     monkeypatch.setenv("OASIS_GENERATION_AUTH_MODE", "service")
-    monkeypatch.setenv("OASIS_GENERATION_SERVICE_TOKENS", "house:tok-house,kaizen:tok-kaizen")
+    monkeypatch.setenv("OASIS_GENERATION_SERVICE_TOKENS", "alpha:tok-alpha,charlie:tok-charlie")
     monkeypatch.setenv("OASIS_GENERATION_USAGE_LOG", str(tmp_path / "usage.jsonl"))
     monkeypatch.delenv("OASIS_GENERATION_ROUTES_FILE", raising=False)
     monkeypatch.delenv("ORG_SPEND_POOL_CAPS", raising=False)
@@ -226,7 +226,7 @@ def svc(monkeypatch, tmp_path):
     get_settings.cache_clear()
 
 
-def _svc_call(tok="tok-house"):
+def _svc_call(tok="tok-alpha"):
     return client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {tok}"},
                        json={"model": "claude-sonnet-5", "messages": [{"role": "user", "content": "x"}]})
 
@@ -247,7 +247,7 @@ def test_existing_service_token_call_still_passes_and_is_counted(svc):
 def test_streamed_service_call_still_passes_and_is_counted(svc, monkeypatch):
     # The fleet bots stream (openclaw openai-completions with usage on the last chunk).
     monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(BEDROCK_EVENTS))
-    r = client.post("/v1/chat/completions", headers={"Authorization": "Bearer tok-house"},
+    r = client.post("/v1/chat/completions", headers={"Authorization": "Bearer tok-alpha"},
                     json={"model": "claude-sonnet-5", "stream": True,
                           "messages": [{"role": "user", "content": "x"}]})
     assert r.status_code == 200 and "data:" in r.text
@@ -258,7 +258,7 @@ def test_service_pool_cap_answers_429_without_upstream_call(svc, monkeypatch):
     monkeypatch.setenv("ORG_SPEND_POOL_CAPS", "service:0.001")
     get_settings.cache_clear()
     assert _svc_call().status_code == 200                  # 0.0033 USD, over the cap after the call
-    r = _svc_call("tok-kaizen")
+    r = _svc_call("tok-charlie")
     assert r.status_code == 429
     assert r.json()["detail"]["code"] == "org_spend_cap_reached"
     assert r.json()["detail"]["pool"] == "service" and r.json()["detail"]["window"] == "monthly"

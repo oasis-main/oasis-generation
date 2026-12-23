@@ -4,7 +4,7 @@ Candidate: `meta-models/Muse-Glimmer-30B` at revision
 `a4e59da52a7bc87ae7251dd5545c0dd437c44b68`, plus its DFlash drafter
 `meta-models/Muse-Glimmer-30B-assistant` at `e8192f3a8f61`.
 
-Scope decided 2026-09-28 (Mike): **archive on the Hetzner Storage Box only.
+Scope decided 2026-09-28: **archive on the Hetzner Storage Box only.
 Keep it off the serving box.** The model is not in `catalog.py` and stays out
 of it until part 2 below is done.
 
@@ -44,7 +44,7 @@ Required before any serving or catalog use:
   model for autonomous agentic work, which is the tool-driving use case.
 - Run on a rented GPU, not the Mac. One Scaleway L40S-1-48G session
   (about €1.46/h, 60-minute minimum) holds the BF16 weights with room for
-  the drafter. Request it through Yes Man (CLAW-116).
+  the drafter. Request it through the infrastructure broker.
 - Test the archived BF16 weights, not a community quant.
 
 ## 3. License and provenance — PASS

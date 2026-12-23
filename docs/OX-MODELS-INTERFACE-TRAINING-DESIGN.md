@@ -1,6 +1,6 @@
 # O/X models, a two-mode AI interface, and the training + data scheme
 
-Status: DESIGN DRAFT v0, 2026-10-14. Author: Kolmogorov. Reviewer: Mike.
+Status: DESIGN DRAFT v0, 2026-10-14.
 Scope: `oasis-generation` (gateway, catalog, adapters) plus the interface contract the
 oasis-ai front end will call. Nothing here is built. Nothing here touches infra.
 
@@ -17,7 +17,7 @@ NOT known to me. The design treats these as inputs to fill in, not as facts:
   Storage Box from this container (no `hcloud`, no Storage Box variables set).
 - The state of the shadow fine-tunes for the auto-reviewer, and what Laya and AnyJev are.
   I found no spec for them anywhere in my reach. Section 7 names what I need.
-- `oasis-x/.swarm/GENERATIVE_PLAN.md`, which is outside my reach.
+- A private organisation plan, which is not in this repository.
 
 Where a number appears below it is a proposed default, marked (P). None is a measurement.
 
@@ -168,7 +168,7 @@ messages as bubbles anchored to the node that spoke. Same trace, two renderers.
 
 ### 3.5 Open product decision
 
-`fleet/LANES.md` lane 4 is still waiting on Mike: chat, dashboard + Q&A, or email bot.
+The first surface for lane 4 is not decided yet: chat, dashboard + Q&A, or email bot.
 Dialogue mode is a chat; submarine mode is a dashboard. An email bot is a submarine DAG
 whose surface nodes write email. So the contract above does not force the choice, but the
 first build should pick ONE renderer. My default (P): dialogue-mode chat first, because it
@@ -232,7 +232,7 @@ row-level split leaks the future into the past and inflates every eval.
 
 ### 5.2 Label sources, ranked by how much I trust them
 
-1. **Human verdicts** (`human_verdict` events: Mike or a tenant admin resolving an
+1. **Human verdicts** (`human_verdict` events: the operator or a tenant admin resolving an
    escalation). Rare, expensive, and the ground truth for Gate models.
 2. **Outcomes**: the action ran and something measurable happened (test passed, email
    bounced, user undid it within N minutes). Delayed and noisy, but not self-referential.
@@ -283,7 +283,7 @@ shadow only (section 6).
 
 ### 5.5 Data management
 
-- **Stores.** Manifests and small shards: `s3://oasis-kolmogorov-data-<aws-account-id>/oasis-generation/...`
+- **Stores.** Manifests and small shards: `s3://<training-data-bucket>/oasis-generation/...`
   (versioned, 30-day recovery). Weights, adapters and large archives: Storage Box
   over WebDAV. Git holds code, manifests and eval reports only. Never weights, never rows.
 - **Immutable versions.** A dataset version is never edited; a fix is a new version with
@@ -335,10 +335,10 @@ that argument's effect.
 
 1. The archive roster: model ids, sizes, licences, and which are already fine-tuned.
 2. What Laya and AnyJev are (task, label set, current data, current score). I found no
-   spec in my reach. Mike mentioned them as first applications.
+   spec for them. The operator named them as first applications.
 3. Where the reviewer's shadow decisions are stored today, and in what schema, so
    the TraceEvent mapping can be checked against real rows.
-4. Mike's call on the lane-4 first surface (3.5).
+4. The decision on the lane-4 first surface (3.5).
 5. The cost matrix for Gate errors per tool family. Only a human should set it.
 6. A decision on tenant pooling (5.5): single-tenant only for v0, or an opt-in pool.
 
@@ -351,8 +351,8 @@ that argument's effect.
 | DAG validator (static, section 3.3) with tests | no | schemas |
 | Dataset builder + split-by-session + manifest, run on existing fleet traces | no | access to reviewer logs |
 | Eval harness: cost-weighted error, ECE, Layer 1 regression, bootstrap CI | no | builder |
-| GEN-001 spike: serve an X candidate and an O candidate, measure latency/cost | YES (Yes Man) | schemas |
-| GEN-005: LoRA run on Modal for one X Gate candidate | YES (Yes Man, Modal) | builder, eval harness |
+| GEN-001 spike: serve an X candidate and an O candidate, measure latency/cost | YES (infrastructure broker) | schemas |
+| GEN-005: LoRA run on Modal for one X Gate candidate | YES (infrastructure broker, Modal) | builder, eval harness |
 
 ## 9. Hypotheses this design commits to (so they can fail)
 

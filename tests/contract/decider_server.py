@@ -8,8 +8,7 @@ malformed verdict, and it answers in tens to hundreds of milliseconds on CPU.
 
 SHADOW ONLY. Nothing in the fleet acts on these answers. The reviewer logs
 them next to the Layer 2 judge's verdict so the two can be compared on real
-traffic before any decision depends on this model. See
-oasis-x/.swarm/GENERATIVE_PLAN.md §10.
+traffic before any decision depends on this model.
 
 API (stdlib HTTP, no framework, so the only third-party code in this
 container is the pinned `laya` package and the model libraries):

@@ -120,11 +120,11 @@ class Settings(BaseSettings):
     # Provider cost in USD, one counter per named pool and per gateway task.
     # A pool at its cap answers 429 org_spend_cap_reached + Retry-After.
     # "free" pool (capability tokens with tier free): USD 100 a month from the start
-    # (Mike, 2026-12-08, oasis-generation PR #20). Daily cap optional, 0 = off.
+    # (decided 2026-12-08, oasis-generation PR #20). Daily cap optional, 0 = off.
     org_spend_cap_monthly_usd: float = _env("ORG_SPEND_CAP_MONTHLY_USD", 100.0)
     org_spend_cap_daily_usd: float = _env("ORG_SPEND_CAP_DAILY_USD", 0.0)
     # "paid" pool (capability tokens with any other tier): a second limit above the
-    # per-user caps (Mike, 2026-12-09). USD 2,500 a month for the beta; 0 = off.
+    # per-user caps (decided 2026-12-09). USD 2,500 a month for the beta; 0 = off.
     org_spend_cap_paid_monthly_usd: float = _env("ORG_SPEND_CAP_PAID_MONTHLY_USD", 2500.0)
     # Other pools: "name:monthly[:daily],..." (service, ...). Not named = no cap.
     # An entry here wins over the two settings above (for example "paid:0" = off).

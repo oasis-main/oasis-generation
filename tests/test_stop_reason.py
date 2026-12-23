@@ -1,6 +1,6 @@
 """Stop reasons reach the client, the log and the usage ledger (2026-10-18).
 
-On 2026-10-17 a fleet bot's reviewer judge got empty replies and denied 4 calls.
+On 2026-10-17 a one-shot client got empty replies and denied 4 calls.
 Bedrock had returned stopReason "content_filtered" with 0 output tokens; the
 gateway recorded that nowhere. These tests pin the raw stop reason to the
 response, the WARNING log line and the /usage ledger row, streamed or not.
@@ -230,7 +230,7 @@ def test_ledger_non_streamed_row_has_stop_reason(monkeypatch, tmp_path):
 
 
 def test_ledger_row_records_cache_write_tokens(monkeypatch, tmp_path):
-    # Cache writes are the fleet's largest Bedrock cost; openclaw's usage
+    # Cache writes are the largest Bedrock cost; openclaw's usage
     # parser drops them, so the gateway ledger is where they must show.
     monkeypatch.setattr(main, "USAGE_LOG", str(tmp_path / "usage" / "requests.jsonl"))
 

@@ -245,7 +245,7 @@ def test_existing_service_token_call_still_passes_and_is_counted(svc):
 
 
 def test_streamed_service_call_still_passes_and_is_counted(svc, monkeypatch):
-    # The fleet bots stream (openclaw openai-completions with usage on the last chunk).
+    # Agent clients stream (openai-completions with usage on the last chunk).
     monkeypatch.setattr(bedrock, "_client", lambda region: FakeBedrock(BEDROCK_EVENTS))
     r = client.post("/v1/chat/completions", headers={"Authorization": "Bearer tok-alpha"},
                     json={"model": "claude-sonnet-5", "stream": True,

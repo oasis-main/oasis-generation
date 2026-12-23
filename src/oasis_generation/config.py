@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     x_timeout_s: float = 10.0
 
     # ── Per-client route switch (GEN-008, remote.py) ──
-    # The other gateway a client can be switched to (the Hetzner VM). Must be
+    # The other gateway a client can be switched to (a cloud VM). Must be
     # https; empty = no remote, every client stays local. Includes /v1.
     remote_base_url: str = ""
     # Secrets come from FILES (mounted read-only), never env vars, so neither
@@ -69,8 +69,8 @@ class Settings(BaseSettings):
     admin_token_file: str = "/secrets/generation/admin-token"
     # Route state + audit log. Host-side, so a recreate keeps the switches.
     route_state_file: str = "/state/routing.json"
-    # Clients allowed to switch THEMSELVES with their own token (Telegram
-    # /genroute). Comma list of client names, "*" = every token client, "" = none.
+    # Clients allowed to switch THEMSELVES with their own token. Comma list
+    # of client names, "*" = every token client, "" = none.
     self_switch_clients: str = ""
 
     # ── ORG-171 capability tokens (browser and paid users) ──
@@ -157,7 +157,7 @@ class Settings(BaseSettings):
     # ── Retention classes (GEN-016; retention.py, design GEN-014 section 5) ──
     # Classes, ordered: zero < delinked < contribute.
     # Off (default): nothing is refused and /v1/models is not filtered (dev and
-    # the fleet). Prod: true. On: a model whose min_class is above the caller's
+    # the internal clients). Prod: true. On: a model whose min_class is above the caller's
     # class answers 403 class_not_allowed; an unclassified model 403
     # class_unknown; a model with no route 503 class_route_unconfigured.
     retention_class_enforce: bool = _env("RETENTION_CLASS_ENFORCE", False)
@@ -218,15 +218,15 @@ class Settings(BaseSettings):
           name:token   -> attributed to `name`
           token        -> attributed to "unattributed"
 
-        WHY THIS EXISTS (ADM-050): until 2026-08-26 every bot in the fleet
-        presented the SAME token, so nothing anywhere could say which bot
+        WHY THIS EXISTS (ADM-050): until 2026-08-26 every internal client
+        presented the SAME token, so nothing anywhere could say which client
         caused which cost — not this gateway, and not Bedrock either, since
         the gateway holds one AWS credential for all of them. A month in which
-        87.5% of spend came from a single model could not be pinned to a bot
+        87.5% of spend came from a single model could not be pinned to a client
         without reading container logs by hand.
 
         A token containing no colon is still accepted. Rejecting the old
-        single-token form would take the whole fleet offline on deploy, which
+        single-token form would take every internal client offline on deploy, which
         is a far worse outcome than degraded attribution.
         """
         out: dict[str, str] = {}

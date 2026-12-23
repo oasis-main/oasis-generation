@@ -13,13 +13,13 @@
 # its path at init time:
 #   Broker:   terraform init -input=false -backend-config=yesman.backend.hcl
 #   Mac host: terraform init -backend-config="path=$HOME/Library/Application Support/oasis-x/tfstate/oasis-generation/dev.tfstate"
-# Both paths are the SAME host file (the broker mounts that folder at
-# /reach/tfstate). The local backend's lock does not cross the container
+# Both paths are the SAME host file (the broker mounts that folder
+# read-write). The local backend's lock does not cross the container
 # boundary, so never run a plan on the Mac while the broker applies.
 #
 # The provider version is pinned EXACTLY: the broker has no egress to the
 # Terraform registry and installs providers only from the read-only mirror
-# that the operator stages with oasis-claw/scripts/claw-infra-tools. A version bump here
+# that the operator stages with the infra tool scripts. A version bump here
 # needs a matching re-stage there.
 
 terraform {

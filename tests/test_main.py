@@ -22,7 +22,7 @@ def test_models_lists_only_enabled():
     assert resp.status_code == 200
     ids = [m["id"] for m in resp.json()["data"]]
     # GEN-002 pass 2026-07-12 cleared both community fine-tunes for
-    # personal/fleet use; baseline is disabled until re-pulled or cloud-hosted.
+    # personal/internal use; baseline is disabled until re-pulled or cloud-hosted.
     assert "gemma-4-12b-coder" in ids
     assert "gemma-4-12b-agentic" in ids
     assert "gemma-4-12b-it" not in ids

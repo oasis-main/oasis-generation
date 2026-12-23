@@ -6,7 +6,7 @@ The gateway adds the provider cost of every metered call to one NAMED pool:
   paid     /v1/chat/stream, any other tier (a paid user is limited by the per-user
            cap in auth, `spend_cap_reached`, not by the free pool; the paid pool cap
            is a second limit above the per-user caps)
-  service  /v1/chat/completions, service token (fleet bots, internal callers)
+  service  /v1/chat/completions, service token (agent clients, internal callers)
 
 Each pool has its own cap. When a pool is at its cap, the route answers HTTP 429
 `org_spend_cap_reached` with `Retry-After` = the seconds to the next 00:00 UTC (daily

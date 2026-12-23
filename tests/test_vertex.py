@@ -496,7 +496,7 @@ def test_cache_off_never_falls_back_to_the_cache_on_project():
     assert not vertex.configured(Settings())
 
 
-AUDIENCE = "//iam.googleapis.com/projects/218043702735/locations/global/workloadIdentityPools/pool/providers/aws"
+AUDIENCE = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/pool/providers/aws"
 SA = "gateway@proj.iam.gserviceaccount.com"
 
 
@@ -878,10 +878,10 @@ def test_the_label_goes_out_and_a_field_of_the_body_is_never_copied():
 
 
 def test_a_service_client_gets_one_pseudonym_for_each_end_user_it_names():
-    assert vertex.service_subject("nimbus", {}) == "svc:nimbus"
-    assert vertex.service_subject("nimbus", {"user": " tg-42 "}) == "svc:nimbus:tg-42"
-    assert vertex.service_subject("nimbus", {"safety_identifier": "a", "user": "b"}) == "svc:nimbus:a"
-    assert vertex.service_subject("nimbus", {"user": 7}) == "svc:nimbus"
+    assert vertex.service_subject("alpha", {}) == "svc:alpha"
+    assert vertex.service_subject("alpha", {"user": " u-42 "}) == "svc:alpha:u-42"
+    assert vertex.service_subject("alpha", {"safety_identifier": "a", "user": "b"}) == "svc:alpha:a"
+    assert vertex.service_subject("alpha", {"user": 7}) == "svc:alpha"
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 """A failed Vertex call is visible in the usage ledger (2026-12-21).
 
-On 2026-12-20 23:19 UTC a fleet bot's Gemini turn failed twice with Google's
+On 2026-12-20 23:19 UTC an agent client's Gemini turn failed twice with Google's
 400 "Requests ending with a model turn are not supported." The ledger rows said
 status 200, finish_reason "stop", stop_reason "gateway_error" and nothing else,
 and the gateway log with the error was lost when the container was recreated.

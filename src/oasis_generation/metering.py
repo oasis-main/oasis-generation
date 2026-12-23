@@ -15,7 +15,7 @@ and adds it to the user's month-to-date charges.
                 capability.AuthState. paho is imported only when the bridge
                 starts, so tests and service-only deployments never need a broker.
 
-Service-token callers (the fleet) are not metered by this path; they keep the
+Service-token callers (internal clients) are not metered by this path; they keep the
 local JSONL ledger in main.py.
 """
 

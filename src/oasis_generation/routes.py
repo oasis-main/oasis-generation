@@ -6,7 +6,7 @@ Target syntax:   own:<pool> | bedrock:<profile> | byok:<provider> | remote:<gate
            (replaces the single settings.upstream_base_url).
   bedrock  an AWS Bedrock profile (region + optional role) held by the gateway.
   byok     a tenant-supplied provider from the BYOK registry (byok.py).
-  remote   another oasis-generation gateway (the per-bot local<->VM switch is
+  remote   another oasis-generation gateway (the per-client local<->VM switch is
            one input to this table: it just contributes a remote: target).
 
 Tenant limits are enforced HERE, at resolution time, so no caller can forget them:

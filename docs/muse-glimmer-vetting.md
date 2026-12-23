@@ -4,7 +4,7 @@ Candidate: `meta-models/Muse-Glimmer-30B` at revision
 `a4e59da52a7bc87ae7251dd5545c0dd437c44b68`, plus its DFlash drafter
 `meta-models/Muse-Glimmer-30B-assistant` at `e8192f3a8f61`.
 
-Scope decided 2026-09-28: **archive on the Hetzner Storage Box only.
+Scope decided 2026-09-28: **archive on the remote storage box only.
 Keep it off the serving box.** The model is not in `catalog.py` and stays out
 of it until part 2 below is done.
 
@@ -32,8 +32,8 @@ This part was not run on 2026-09-28, and archiving does not depend on it.
 
 Reason: the only local path is Docker Model Runner, which loads the model
 into **host** memory, not into the Docker VM. The official Q4_K_M build is
-16.8 GB. The host had about 12.7 GiB free while the seven-bot fleet was
-running, and the Mac disk was 97% full (29 GiB free). The July out-of-memory
+16.8 GB. The host had about 12.7 GiB free while the local agent containers were
+running, and the host disk was 97% full (29 GiB free). The July out-of-memory
 incident happened with a 12 GB model under the same conditions.
 
 Required before any serving or catalog use:
@@ -74,6 +74,6 @@ Required before any serving or catalog use:
 
 - **Archive: CLEARED.** Integrity and provenance pass. Archive the BF16 weights
   and the DFlash drafter.
-- **Fleet or customer serving: BLOCKED** on part 2. Black-box probes cannot find
+- **Internal or customer serving: BLOCKED** on part 2. Black-box probes cannot find
   weight-level backdoors; the verified publisher and the hash pin are the main
   defense for that risk.

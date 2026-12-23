@@ -12,8 +12,8 @@ request by the resolved catalog entry's `backend` (GEN-003 provider fanout):
 Before any of that, a caller switched to "remote" (remote.py, GEN-008) is
 forwarded whole to the other gateway, and this gateway only records the call.
 
-Provider keys live only here (the gateway), so bot egress collapses to
-gateway + Telegram. Wake-on-request lands behind the same routes later (GEN-004).
+Provider keys live only here (the gateway), so client egress collapses to
+the gateway. Wake-on-request lands behind the same routes later (GEN-004).
 """
 
 import asyncio
@@ -119,7 +119,7 @@ async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
 
 
 def check_auth(request: Request, settings: Settings = Depends(get_settings)) -> None:
-    """Service-token auth (the fleet). Never "auth disabled" once capability auth is on."""
+    """Service-token auth (internal clients). Never "auth disabled" once capability auth is on."""
     if settings.auth_mode == "capability":
         # Capability mode serves only the capability routes; a service-token
         # route must not become an open, unmetered door when no tokens are set.
@@ -226,7 +226,7 @@ def _record_usage_raw(
             # Cache WRITES (Bedrock bills them at 1.25x input). prompt_tokens
             # includes them, and openclaw's chat-completions usage parser
             # ignores this field (it hard-codes cacheWrite 0), so before
-            # 2026-12-03 no ledger in the fleet could see the largest cost item.
+            # 2026-12-03 no client ledger could see the largest cost item.
             "cache_write_tokens": first("cache_write_input_tokens", "cache_creation_input_tokens"),
         }
         # Raw upstream stop reason (Converse stopReason, or the Responses
@@ -302,7 +302,7 @@ def _servable(entry: CatalogEntry, settings: Settings) -> bool:
 def _local_models(settings: Settings, effective: str = retention.DEFAULT_CLASS,
                   include_locked: bool = False) -> dict:
     # `capabilities` is an oasis-generation extension to the OpenAI model object
-    # (standard clients ignore unknown fields); it drives the Telegram /genconfig
+    # (standard clients ignore unknown fields); it drives a client's config
     # surface so each model shows only the controls it actually supports (§7.7).
     #
     # GEN-016, with RETENTION_CLASS_ENFORCE on: only the models that the caller's
@@ -738,7 +738,7 @@ def _service_pool(settings: Settings) -> org_spend.OrgSpendPool:
 
 @app.post("/v1/chat/completions", dependencies=[Depends(check_auth)])
 async def chat_completions(request: Request, settings: Settings = Depends(get_settings)):
-    # Service pool (fleet bots, internal callers): no cap unless ORG_SPEND_POOL_CAPS
+    # Service pool (agent clients, internal callers): no cap unless ORG_SPEND_POOL_CAPS
     # names "service". The cost is always counted (in _record_usage).
     _check_spend_pool(_service_pool(settings), api_error=False)
     if settings.auth_mode == "capability":

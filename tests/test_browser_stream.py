@@ -662,12 +662,12 @@ def test_capability_mode_never_falls_back_to_no_auth(cap, monkeypatch):
 def test_both_mode_service_tokens_and_capability(cap, monkeypatch):
     rt, pub = cap
     monkeypatch.setenv("OASIS_GENERATION_AUTH_MODE", "both")
-    monkeypatch.setenv("OASIS_GENERATION_SERVICE_TOKENS", "fleet:svc-test-token")
+    monkeypatch.setenv("OASIS_GENERATION_SERVICE_TOKENS", "agent:svc-test-token")
     get_settings.cache_clear()
     assert client.get("/v1/models", headers=auth("svc-test-token")).status_code == 200
     assert client.get("/v1/models", headers=auth()).status_code == 200
     assert client.get("/v1/models", headers=auth("wrong")).status_code == 401
-    # A capability token is not a service token on the fleet route.
+    # A capability token is not a service token on the service-token route.
     assert client.post("/v1/chat/completions", headers=auth(),
                        json={"model": "claude-sonnet-5", "messages": []}).status_code == 401
     # Service-token callers are not metered by the usage-event path.

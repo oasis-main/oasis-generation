@@ -53,7 +53,7 @@ CASES = [
 
 
 def toolcall_state(bot, tool, family, target, params, request) -> dict:
-    """The reviewer's state shape (oasis-claw decider.ts toolCallState)."""
+    """The reviewer's state shape (upstream decider.ts toolCallState)."""
     return {"bot": bot, "tool": tool, "family": family, "target": target, "params": params,
             "operator_request": request}
 

@@ -21,7 +21,7 @@ Route of a model (the provider setting that keeps the model's class):
   - vertex, runner, openai_compat: no per-class switch on our side.
 
 RETENTION_CLASS_ENFORCE false (default): nothing is refused and /v1/models is
-not filtered (dev and the fleet keep working). The Mantle project header is
+not filtered (dev and the internal clients keep working). The Mantle project header is
 still sent when MANTLE_PROJECTS_JSON names one; with the default `{}` nothing
 changes.
 """

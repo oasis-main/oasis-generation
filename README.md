@@ -370,3 +370,11 @@ PYTHONPATH=tests .venv/bin/pytest tests
 - `.github/workflows/`: image build.
 
 The directories `.swarm/` and `.vscode/` are not part of the repository.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+The Python packages that the project installs, and the tokenizer files that
+`scripts/fetch_tokenizers.py` downloads, are not part of this repository.
+Each one keeps its own license.

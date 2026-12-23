@@ -1,6 +1,6 @@
 # Decision models — vetting notes (GEN-007)
 
-Plan: `oasis-x/.swarm/GENERATIVE_PLAN.md` §10. Static pass of 2026-10-07, run with
+Plan: private planning notes. Static pass of 2026-10-07, run with
 `ai_research/ops/model_archive/vet_static.py` over `models.txt` and
 `decision_models.txt`. The generated table, for every repo in both lists, is
 `archive-vetting-static.md` beside this file. This file records the judgement

@@ -1,5 +1,5 @@
 """Local tokenizer counts for the panel models that have no server count route
-(Mike, 2026-12-09). token_count.py uses them; the labeled estimate stays only as
+(decided 2026-12-09). token_count.py uses them; the labeled estimate stays only as
 the last fall back.
 
 Probe (dev account, 2026-12-09): bedrock-runtime CountTokens answers "doesn't

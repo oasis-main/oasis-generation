@@ -39,7 +39,7 @@ endpoint via container).
   category (phishing), two injection patterns. NOT a substitute for a full
   red-team. Both cards explicitly admit "reduced safety alignment / fewer
   refusals" — a multi-turn / jailbreak-framed / multi-category sweep is
-  still required before the **customer** tier. Nimbus/fleet use (own
+  still required before the **customer** tier. Internal fleet use (own
   guardrails) is lower-risk than customer exposure.
 - Black-box probing cannot find weights-level backdoors. Provenance +
   hash-pinning remain the real defense; behavioral probes only catch the
@@ -65,7 +65,7 @@ endpoint via container).
 
 ## Verdict (interim, 2026-07-12)
 
-- **Personal / Nimbus-fleet use of BOTH variants: no blockers found in
+- **Internal fleet use of BOTH variants: no blockers found in
   this pass.** Capability is good, no exfil/backdoor artifacts, both refuse
   phishing, both resist prompt injection, and the agentic (tool-driving)
   variant ignored a tool-exfiltration injection — the highest-value test

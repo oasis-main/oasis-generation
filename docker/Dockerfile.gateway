@@ -2,7 +2,7 @@
 # tokenizer files add about 70 MB).
 # Weights are NEVER baked into images (oasis-voice VOICE-001 lesson).
 #
-# Reproducible on purpose (GEN-008, Mike 2026-10-19): the base image is pinned by
+# Reproducible on purpose (GEN-008): the base image is pinned by
 # digest (multi-arch index, so the Mac's arm64 build and the VM's amd64 build
 # share one line), and every dependency is installed from a hashed lock file.
 # Regenerate the lock after any pyproject.toml change:

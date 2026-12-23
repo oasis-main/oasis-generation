@@ -1,6 +1,6 @@
 # Browser stream contract v0 (draft, for the /interface UI; ORG-171)
 
-Hello World builds the UI against a mock of this. Change it by PR, not by chat.
+The UI team builds the UI against a mock of this. Change it by PR, not by chat.
 
 Endpoint: `POST https://ai.<env>.cloud.oasis-x.io/v1/chat/stream` (oasis-ai host in front of the gateway).
 Auth: `Authorization: Bearer <capability token>` (contract v1).
@@ -49,17 +49,17 @@ Errors before the stream opens are plain JSON `{"error": {"code","message"}}` wi
 `GET /v1/models` (scope `gen:models`) works on the free tier and returns the public model list.
 Each model has `min_class` (top level and in `capabilities`). With `RETENTION_CLASS_ENFORCE` on, the list has only the models that the token's `rc` class may call; `?include_locked=true` adds the others with `locked: true` and `locked_reason` (`class`, `class_unknown`, `route_unconfigured`), for a locked entry in the model picker (CONTRACT.md section 5.1).
 Each model has `capabilities.supports_client_tools` (bool). Send a `tools` array only to a model where it is `true`: the flag is set per catalog entry after `scripts/probe_client_tools.py` showed that the model, on its backend, ends a stream with `tool_calls` and answers after a `role:"tool"` result. For any other model, send no `tools`.
-Open item (needs one decision with Hello World): the UI proposes the Vercel AI SDK UI message stream. Choose one: (a) this contract, as is; or (b) the AI SDK protocol, with a thin adapter in oasis-ai that maps these events to it. Until chosen, Hello World builds against this file. The choice is made by changing this file by PR.
+Open item (needs one decision with the UI team): the UI proposes the Vercel AI SDK UI message stream. Choose one: (a) this contract, as is; or (b) the AI SDK protocol, with a thin adapter in oasis-ai that maps these events to it. Until chosen, the UI team builds against this file. The choice is made by changing this file by PR.
 
 Mock: serve the table above from a static file; the mock must emit one stream per event type and one pre-stream response per status.
 
 ## Model panel: `POST /v1/chat/panel` (O-X AI, added 2026-12-04)
 
-Design: oasis-cloud `.swarm/OX_AI_MODEL_PANEL_DESIGN.md`. Code: `src/oasis_generation/panel.py`.
+Design: private planning notes. Code: `src/oasis_generation/panel.py`.
 
 One prompt goes to 2 or more models in parallel. Paid tiers only. Limit 4 models; 10 on tier `max`.
 
-Order of calls (input count, Mike 2026-12-09):
+Order of calls (input count, decided 2026-12-09):
 
 1. Gateway `POST /v1/chat/panel/count` with the normal capability token. Body `{"models": [..], "messages": [..]}`.
    Answer `{"input_tokens": {"<id>": n}, "method": {"<id>": "<method>"}}` (Cache-Control no-store). Methods:

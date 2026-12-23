@@ -1,5 +1,5 @@
 """Local tokenizer counts for the panel models with no server count route
-(local_tokens.py; Mike 2026-12-09). Needs the tokenizer files:
+(local_tokens.py; decided 2026-12-09). Needs the tokenizer files:
 `python scripts/fetch_tokenizers.py` (pinned revisions + SHA-256)."""
 
 import hashlib

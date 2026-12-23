@@ -17,7 +17,7 @@ O holds ideas. These rules are enforced HERE, in code, not left to callers:
      decider's probabilities here (one temperature per type, refit on held-out
      labels). The decider's own confidence is not trusted.
 
-Backends (T12 in oasis-x/.swarm/TRAINING_DATA_REVIEW.md, section 6 item 11). The X
+Backends (private training-data review, section 6 item 11). The X
 routes stay in the main gateway app; each model server stays its own process. One
 adapter per backend maps the gateway request (labelset, labels, ctx) to that
 backend's input, and maps the backend's answer back to {label: p}. The adapter is

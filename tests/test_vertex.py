@@ -241,6 +241,33 @@ def test_a_tool_round_trip_keeps_the_thought_signature_or_uses_the_placeholder()
     assert contents[1]["parts"][0]["thought_signature"] == vertex.SKIP_SIGNATURE
 
 
+def test_user_text_after_tool_results_goes_in_its_own_content():
+    # openclaw sends a user message after the tool results on each request (and the
+    # prompt again on a retry). Google answers HTTP 400 "Requests ending with a model
+    # turn are not supported." when that text shares a content with function_response
+    # parts (probe on gemini-4-neon, 2026-12-23), so the text must start a new content.
+    contents, _ = vertex.openai_to_genai({"tools": [WEATHER], "messages": [
+        {"role": "user", "content": "Weather in Paris and Rome?"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}},
+            {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Rome"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "18 C"},
+        {"role": "tool", "tool_call_id": "call_2", "content": "21 C"},
+        {"role": "user", "content": "Weather in Paris and Rome?"},
+        {"role": "user", "content": "Context note."},
+    ]})
+    assert [c["role"] for c in contents] == ["user", "model", "user", "user"]
+    assert contents[2] == {"role": "user", "parts": [
+        {"function_response": {"name": "get_weather", "response": {"result": "18 C"}}},
+        {"function_response": {"name": "get_weather", "response": {"result": "21 C"}}},
+    ]}
+    # Neighbouring text messages still merge into one content.
+    assert contents[3] == {"role": "user", "parts": [{"text": "Weather in Paris and Rome?"}, {"text": "Context note."}]}
+    for c in contents:
+        types.Content(**c)
+
+
 @pytest.mark.parametrize("choice,expected", [
     ("auto", None),
     ("required", {"function_calling_config": {"mode": "ANY"}}),

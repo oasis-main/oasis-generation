@@ -384,7 +384,14 @@ def openai_to_genai(
     system/developer -> system_instruction; user -> role "user"; assistant ->
     role "model" (text and function calls); role "tool" -> a function_response
     part in a user content. Neighbouring contents of one role are merged (the
-    responses to parallel calls must be in one content).
+    responses to parallel calls must be in one content), but a tool-result
+    content and a text/media content are never merged: user text after the tool
+    results goes in its own user content. Google answers HTTP 400 "Requests
+    ending with a model turn are not supported." to a user content that holds
+    function_response parts AND text (probe on gemini-4-neon 2026-12-23: results
+    only -> 200; results + text in one content -> 400; results, then a separate
+    text content -> 200). openclaw adds a text message after the tool results on
+    each request, so every tool round trip failed before this split.
 
     `safety_id` (safety_identifier(): already a pseudonym) goes out as
     labels.safety_identifier. A `safety_identifier` or `user` field of the body
@@ -394,10 +401,14 @@ def openai_to_genai(
     contents: list[dict] = []
     call_names: dict[str, str] = {}
 
+    def tool_results(parts: list[dict]) -> bool:
+        return any("function_response" in p for p in parts)
+
     def add(role: str, parts: list[dict]) -> None:
         if not parts:
             return
-        if contents and contents[-1]["role"] == role:
+        if (contents and contents[-1]["role"] == role
+                and tool_results(contents[-1]["parts"]) == tool_results(parts)):
             contents[-1]["parts"].extend(parts)
         else:
             contents.append({"role": role, "parts": parts})

@@ -407,9 +407,9 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 #
 # CACHE ONLY WHAT RECURS (same day, after the first deploy). A cache write
 # costs 1.25x input and pays off only if the same prefix is READ within the
-# ~5-minute TTL. Unconditional points made one-shot traffic dearer: the
-# oasis-reviewer judge puts a per-call random nonce in its SYSTEM prompt, so
-# every judge call wrote ~13k tokens at 1.25x and none were ever read. So:
+# ~5-minute TTL. Unconditional points made one-shot traffic dearer: a
+# one-shot client that puts a per-call random nonce in its SYSTEM prompt
+# wrote ~13k tokens at 1.25x on every call and none were ever read. So:
 #   - tools / system points go on only when the same (model, prefix) hash was
 #     seen before (within _RECUR_WINDOW_S) — a never-repeating prefix stays at 1x;
 #   - the rolling message point goes on only for a continuing conversation
@@ -417,22 +417,21 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 #     history after a changing system prompt can never be read back either.
 #
 # RECURRENCE WINDOW != CACHE TTL (2026-12-03). Until then "seen before" meant
-# "seen within the 300 s cache TTL". A fleet bot's user often replies after more
+# "seen within the 300 s cache TTL". An agent's user often replies after more
 # than 5 minutes; Bedrock's entry has expired by then (unavoidable), but the
 # gate ALSO forgot the prefix, so the first call after the gap got no point
 # (full prompt at 1x, nothing written) and the SECOND call wrote the full prompt
 # at 1.25x; only the third read it. On 2 Dec those pairs were 64% and 81% of the
-# uncached prompt tokens of two fleet bots. Whether a prefix RECURS is a
+# uncached prompt tokens of two agent clients. Whether a prefix RECURS is a
 # property of the client, not of the cache, so the gate now remembers prefixes
 # for hours: after a gap the first call writes and the second reads.
 #
-# A NEW SYSTEM PROMPT IN A KNOWN AGENT CONVERSATION. openclaw rebuilds its
-# system prompt per inbound message, and now and then it changes (first turn of
+# A NEW SYSTEM PROMPT IN A KNOWN AGENT CONVERSATION. Some agent clients rebuild
+# the system prompt per inbound message, and now and then it changes (first turn of
 # a session, inbound reply context). The tools prefix recurred and the request
 # carries an assistant turn, so the agent loop will send this prefix again in
 # seconds: the system and rolling points go on at once instead of one call
-# later. A one-shot nonce prompt (the reviewer judge: no assistant turn) still
-# never gets a point.
+# later. A one-shot nonce prompt (no assistant turn) still never gets a point.
 # In-process memory of hashes only (no prompt text); a restart just costs one
 # uncached call per prefix.
 _CACHE_POINT = {"cachePoint": {"type": "default"}}

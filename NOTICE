@@ -1,0 +1,12 @@
+oasis-generation
+Copyright 2026 The oasis-generation authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Python packages that this project installs (see `pyproject.toml` and
+`docker/requirements-gateway.lock`) are not part of this repository. Each
+package keeps its own license.
+
+The tokenizer files that `scripts/fetch_tokenizers.py` downloads at image
+build time are not part of this repository. Each file keeps the license of
+its publisher.

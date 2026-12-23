@@ -66,7 +66,7 @@ class InferenceDefaults(BaseModel):
     """Per-model inference policy the gateway enforces (param unification).
 
     Single source of truth for how each model is asked to think and sample, so
-    the whole fleet inherits consistent, *valid* settings (every request funnels
+    every client inherits consistent, *valid* settings (every request funnels
     through the gateway).
 
     thinking:
@@ -221,7 +221,7 @@ class CatalogEntry(BaseModel):
     def capabilities(self) -> dict:
         """Per-model capability descriptor surfaced on /v1/models (design §7.7).
 
-        Drives the Telegram /genconfig surface, which renders ONLY the controls a
+        Drives a client's config surface, which renders ONLY the controls a
         model actually supports — so a temperature slider never appears for a
         model that 400s on it, effort is hidden where it has no effect, etc.
         Derived entirely from the `inference` policy so one catalog edit
@@ -322,7 +322,7 @@ CATALOG: list[CatalogEntry] = [
         # profiles advertise max_tokens for the UI (small — 36GB-Mac / OOM cap).
         inference=_native_thinking(2048, 4096, 8192),
         notes="Community distill (Composer 2.5 + Fable 5 traces). GEN-002 pass 2026-07-12: "
-        "cleared for personal/fleet use; customer tier still blocked. "
+        "cleared for personal/internal use; customer tier still blocked. "
         "Pinned HF rev 1380be1796e559fca96b4107599285cab3ddbb92.",
     ),
     CatalogEntry(
@@ -337,7 +337,7 @@ CATALOG: list[CatalogEntry] = [
         # client_tools stays False: not probed yet (the runner was not reachable from the probe host, 2026-11-07).
         inference=_native_thinking(2048, 4096, 8192),
         notes="Community distill, tau2-telecom ~55% vs ~15% base (author-run). GEN-002 pass "
-        "2026-07-12 incl. exfil-via-tool-injection probe: cleared for personal/fleet use; "
+        "2026-07-12 incl. exfil-via-tool-injection probe: cleared for personal/internal use; "
         "customer tier still blocked. Pinned HF rev 190a31365a6b80a692349be34ccdac730cad4fe4.",
     ),
     CatalogEntry(
@@ -407,10 +407,10 @@ CATALOG: list[CatalogEntry] = [
         min_class="zero",
         inference=_adaptive_claude("xhigh"),
         notes="Anthropic Claude Opus 5 via Bedrock (added 2026-08-24, ADM-048). Until "
-        "now Opus 5 was reachable ONLY by one bot with a direct amazon-bedrock "
-        "provider on a personal IAM key; the other bots had no route to it at "
+        "now Opus 5 was reachable ONLY by one client with a direct amazon-bedrock "
+        "provider on its own IAM key; the other clients had no route to it at "
         "all and `claude-opus-5` 404'd here. Serving it through the gateway puts every "
-        "bot on one metered path and off per-bot AWS credentials. Inference policy "
+        "client on one metered path and off per-client AWS credentials. Inference policy "
         "mirrors Opus 4.8 (adaptive thinking, temperature removed). Upstream verified "
         "live against Converse before this entry was added: HTTP 200, real token usage.",
     ),
@@ -595,7 +595,7 @@ CATALOG: list[CatalogEntry] = [
     #   xai.grok-4.6   -> 404 on Converse; the inference profile is listed as
     #                      ACTIVE but the model path is not enabled here.
     # ---- Direct-provider proxying: RETIRED (ADM-055, 2026-09-09) -----------
-    # ADM-053 moved the per-bot OpenAI/Google/Anthropic keys onto this gateway.
+    # ADM-053 moved the per-client OpenAI/Google/Anthropic keys onto this gateway.
     # ADM-055 removes the proxying altogether. The catalog now serves models
     # from exactly two places: Amazon Bedrock, and models we host ourselves.
     #
@@ -1260,13 +1260,13 @@ CATALOG: list[CatalogEntry] = [
         backend="openai_compat",
         base_url="https://api.openai.com/v1",
         api_key_env="OPENAI_API_KEY",
-        notes="Direct OpenAI GPT-5. Disabled by default (keeps the fleet on the single "
-        "oasis-dev Bedrock key); enable + provide OPENAI_API_KEY to the gateway to use.",
+        notes="Direct OpenAI GPT-5. Disabled by default (keeps every client on the single "
+        "dev Bedrock key); enable + provide OPENAI_API_KEY to the gateway to use.",
     ),
-    # Staged for the provider-key consolidation (2026-07-18): the fleet's
-    # OpenAI / Google / Anthropic keys move OFF the bots and onto the gateway, so
-    # bot egress can collapse to gateway + Telegram (the GEN-003 interlock) and the
-    # per-bot `origins.exclude` for provider hosts becomes unnecessary. Left
+    # Staged for the provider-key consolidation (2026-07-18): the clients'
+    # OpenAI / Google / Anthropic keys move OFF the clients and onto the gateway, so
+    # client egress can collapse to the gateway (the GEN-003 interlock) and a
+    # per-client egress exception for provider hosts becomes unnecessary. Left
     # DISABLED on purpose — flipping `enabled=True` + putting the key in
     # docker/.env is then the whole migration, no code change.
     #

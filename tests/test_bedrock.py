@@ -532,7 +532,7 @@ def test_recurring_prefix_gets_tools_system_and_rolling_points():
 
 
 def test_changing_system_prompt_never_caches_system_or_history():
-    # The reviewer-judge shape: a per-call nonce inside the system prompt and
+    # The one-shot client shape: a per-call nonce inside the system prompt and
     # no assistant turn (a one-shot judgement).
     judge = lambda s: {"messages": [{"role": "system", "content": s}, {"role": "user", "content": "judge"}],
                        "tools": _cache_body()["tools"]}
@@ -574,7 +574,7 @@ def test_prefix_memory_expires_after_recurrence_window():
 
 
 def test_new_system_prompt_in_known_agent_conversation_is_cached_at_once():
-    # openclaw rebuilt its system prompt for a new inbound message: the tools
+    # An agent client rebuilt its system prompt for a new inbound message: the tools
     # recur and the history has an assistant turn, so the loop's next call
     # will re-send this prefix. Cache it on this call, not the next.
     _conv(_cache_body(system="prompt v1"))
@@ -585,7 +585,7 @@ def test_new_system_prompt_in_known_agent_conversation_is_cached_at_once():
 
 
 def test_new_system_prompt_without_assistant_turn_is_not_cached():
-    # One-shot shape (the reviewer judge): nothing will read the entry back.
+    # One-shot shape: nothing will read the entry back.
     one = lambda s: {"messages": [{"role": "system", "content": s}, {"role": "user", "content": "q"}],
                      "tools": _cache_body()["tools"]}
     _conv(one("nonce 1"))

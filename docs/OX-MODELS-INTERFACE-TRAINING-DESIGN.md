@@ -9,7 +9,7 @@ oasis-ai front end will call. Nothing here is built. Nothing here touches infra.
 Known from the repo and the board: the gateway (`/v1/chat/completions`, `/v1/models`),
 the catalog with Bedrock and runner backends, the per-caller attribution ledger, GEN-001
 (Scaleway vLLM spike), GEN-004 (wake/sleep), GEN-005 (Modal LoRA pipeline, JSONL in,
-adapter + eval report out), `shared_modal` manifests, and the oasis-claw auto-reviewer
+adapter + eval report out), `shared_modal` manifests, and the agent runtime's auto-reviewer
 (Layer 1 deterministic, Layer 2 model judge that may only tighten Layer 1).
 
 NOT known to me. The design treats these as inputs to fill in, not as facts:
@@ -60,7 +60,7 @@ user turn -> O reasons in text -> O proposes tool call(s)
 - Conclusions are reached in language, and actions follow from conclusions.
 - X governs the action boundary. It can also act as structured responder wherever a tool or
   the user needs a fixed format (JSON that must validate).
-- This is what the fleet already does. The design formalises the Gate so it can be an owned
+- This is what the internal agents already do. The design formalises the Gate so it can be an owned
   X model instead of a frontier-model judge, and so each verdict is a logged training
   example (section 5).
 
@@ -103,7 +103,7 @@ event / user turn -> X routes along a labelled process DAG (no text generated)
 2. **O never self-authorises.** No code path lets an O output flip a Gate verdict.
 3. **Fail closed on the Gate, fail open on the chat.** If X is down, side effects escalate
    to a human and plain conversation continues on O alone. The reviewer's fail-open setting
-   for some bots is a fleet choice, not a recommendation for customer tenants.
+   for some internal agents is an internal choice, not a recommendation for customer tenants.
 4. **Abstain is a first-class output**, scored and rewarded, not a fallback.
 5. **Do not train O on Gate approvals** (section 5.6).
 
@@ -136,13 +136,13 @@ four to disagree.
 | `POST /v1/sessions/{id}/events` | user input or tool result in; returns stream of TraceEvents (SSE) |
 | `POST /v1/x/decide` | stateless X call: `{model, labelset_id, ctx}` returns the x_decision record |
 | `POST /v1/x/decide-set` | stateless X call for a registered question set (e.g. `reviewer.toolcall.v1`): `{model, question_set_id, ctx}`; one backend call returns every typed answer (choice, noul, score). No route acts on these answers |
-| `POST /v1/gate` | stateless Gate call for external callers (e.g. oasis-claw reviewer) |
+| `POST /v1/gate` | stateless Gate call for external callers (e.g. an agent runtime's reviewer) |
 | `GET /v1/dags`, `PUT /v1/dags/{id}` | list, create, version process DAGs (draft/active) |
 | `GET /v1/sessions/{id}/trace` | full trace, for replay and audit |
 | `POST /v1/sessions/{id}/mode` | switch mode; always logged as a `mode_switch` event |
 
 `/v1/x/decide` and `/v1/gate` are deliberately usable without a session. That lets the
-oasis-claw auto-reviewer call an owned X model through the same gateway during shadow
+agent runtime's auto-reviewer call an owned X model through the same gateway during shadow
 (section 6) without adopting the session model.
 
 ### 3.3 DAG format (submarine mode)
@@ -349,7 +349,7 @@ that argument's effect.
 | Trace + manifest schemas as pydantic models, with tests | no | this doc |
 | Catalog `kind`/`labelsets` + `/v1/x/decide` + `/v1/gate` against a stub X | no | schemas |
 | DAG validator (static, section 3.3) with tests | no | schemas |
-| Dataset builder + split-by-session + manifest, run on existing fleet traces | no | access to reviewer logs |
+| Dataset builder + split-by-session + manifest, run on existing internal traces | no | access to reviewer logs |
 | Eval harness: cost-weighted error, ECE, Layer 1 regression, bootstrap CI | no | builder |
 | GEN-001 spike: serve an X candidate and an O candidate, measure latency/cost | YES (infrastructure broker) | schemas |
 | GEN-005: LoRA run on Modal for one X Gate candidate | YES (infrastructure broker, Modal) | builder, eval harness |

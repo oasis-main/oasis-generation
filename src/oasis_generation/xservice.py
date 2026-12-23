@@ -24,7 +24,7 @@ backend's input, and maps the backend's answer back to {label: p}. The adapter i
 the only code that knows a backend's wire format.
 
   DeciderSidecar -- the `oasis-decider` sidecar (Laya on CPU), source
-  oasis-claw sandbox/decider/decider_server.py. Schema read 2026-11-07 from that
+  sandbox/decider/decider_server.py (upstream repository). Schema read 2026-11-07 from that
   file (validate(), do_POST) and from the pinned `laya` 0.4.0 package in the
   oasis-decider image (agent.py `_decode_answers`):
 
@@ -200,8 +200,8 @@ class QuestionSet(BaseModel):
         return self
 
 
-# The reviewer's tool-call questions, verbatim from oasis-claw
-# extensions/oasis-reviewer/src/decider.ts TOOL_CALL_QUESTIONS (commit 3e513e9,
+# The reviewer's tool-call questions, verbatim from the upstream reviewer
+# file decider.ts, TOOL_CALL_QUESTIONS (upstream commit 3e513e9,
 # 2026-10-07). Same text as the reviewer's shadow rows, so the reviewer can move to
 # this route with no change in what the model reads. New text gets a new id (v2);
 # never edit this one. tests/test_decider_contract.py checks it against the live file.

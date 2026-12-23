@@ -38,7 +38,7 @@ the Hugging Face scanner.
 
 Our archive copies are now the only copies. Keep them. Their provenance can no
 longer be re-checked against the source, so the GEN-002 licence question for
-serving the 31B distill to anyone other than the fleet stays open, and the
+serving the 31B distill to anyone other than internal users stays open, and the
 takedown is itself evidence for that question.
 
 ## Other REVIEW items in the archive (no action needed to keep them)

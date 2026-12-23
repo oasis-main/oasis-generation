@@ -22,7 +22,7 @@ def env(tmp_path, monkeypatch):
     secrets = tmp_path / "secrets"
     secrets.mkdir()
     (secrets / "admin-token").write_text("admin-secret\n")
-    (secrets / "remote-token").write_text("fleet-secret\n")
+    (secrets / "remote-token").write_text("remote-secret\n")
     monkeypatch.setenv("OASIS_GENERATION_SERVICE_TOKENS", "alpha:tok-alpha,bravo:tok-bravo")
     monkeypatch.setenv("OASIS_GENERATION_ADMIN_TOKEN_FILE", str(secrets / "admin-token"))
     monkeypatch.setenv("OASIS_GENERATION_REMOTE_TOKEN_FILE", str(secrets / "remote-token"))
@@ -73,11 +73,11 @@ def test_admin_switch_forwards_only_that_client(env):
     assert resp.json()["choices"][0]["message"]["content"] == "from remote"
     req = env["seen"][-1]
     assert str(req.url) == "https://gen.remote.test/v1/chat/completions"
-    # The remote token goes upstream; the bot's own token never does.
-    assert req.headers["authorization"] == "Bearer fleet-secret"
+    # The remote token goes upstream; the client's own token never does.
+    assert req.headers["authorization"] == "Bearer remote-secret"
     assert req.headers["x-oasis-origin-client"] == "alpha"
 
-    # /v1/models follows the switch, so /genconfig shows the remote catalog.
+    # /v1/models follows the switch, so a client's config surface shows the remote catalog.
     assert client.get("/v1/models", headers=BOT).json()["data"] == [{"id": "remote-only"}]
 
     # Another bot is untouched (negative control).

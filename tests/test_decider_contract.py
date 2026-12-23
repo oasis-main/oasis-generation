@@ -2,10 +2,10 @@
 
 Three sources of truth, each checked here:
 
-  1. tests/contract/decider_server.py -- a byte copy of oasis-claw
+  1. tests/contract/decider_server.py -- a byte copy of the upstream
      sandbox/decider/decider_server.py (sha256 pinned below). Its validate() and its
-     HTTP handler run against the adapter's requests. When the live oasis-claw file is
-     on this machine (OASIS_DECIDER_SERVER, or a sibling oasis-claw checkout), the
+     HTTP handler run against the adapter's requests. When the live upstream file is
+     on this machine (OASIS_DECIDER_SERVER, or a sibling upstream checkout), the
      same tests run against it too, so a schema change there fails here.
   2. tests/contract/oasis_decider_recorded.json -- answers from the REAL image and
      the REAL Laya weights (scripts/record_decider_contract.py).
@@ -73,7 +73,7 @@ _MODULES: dict[pathlib.Path, object] = {}
 
 @pytest.fixture(params=SERVERS)
 def ds(request):
-    """The sidecar module: the pinned copy, or the live oasis-claw file."""
+    """The sidecar module: the pinned copy, or the live upstream file."""
     path = request.param
     if path not in _MODULES:
         _MODULES[path] = _load(path, f"decider_server_contract_{len(_MODULES)}")

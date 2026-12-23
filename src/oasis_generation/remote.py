@@ -1,23 +1,23 @@
 """Per-client route switch: serve a caller here ("local") or forward its calls
 to another oasis-generation gateway ("remote") — GEN-008, GENERATIVE_PLAN §11.6.
 
-The Mac gateway is the fleet's only model endpoint. Each bot is a client (the
-name its service token maps to, ADM-050). Switching a bot to "remote" makes
-this gateway forward that bot's calls, unchanged, to the cloud gateway (the
-Hetzner VM). Nothing changes inside the bot: no new egress, no new secret, no
+The local gateway is the only model endpoint of its clients. A client is the
+name a service token maps to (ADM-050). Switching a client to "remote" makes
+this gateway forward that client's calls, unchanged, to the cloud gateway (a
+cloud VM). Nothing changes inside the client: no new egress, no new secret, no
 recreate. Switching it back is the same operation.
 
 Who can switch:
-  - The admin token (the observatory on the Mac host) may switch any known
+  - The admin token (an operator tool on the gateway host) may switch any known
     client. The token is read from a file, never from the environment, so
     `docker compose config` and `docker inspect` cannot print it.
-  - A client may switch ONLY ITSELF with its own service token (the bot's
-    Telegram /genroute command), and only when its name is in
+  - A client may switch ONLY ITSELF with its own service token (for example
+    from a chat command), and only when its name is in
     OASIS_GENERATION_SELF_SWITCH_CLIENTS. Both targets are our own gateways,
-    so the worst a misused self-switch does is move that bot's own traffic
+    so the worst a misused self-switch does is move that client's own traffic
     between them; every change is audited.
 
-There is no silent fallback. A bot switched to "remote" gets a 502 when the
+There is no silent fallback. A client switched to "remote" gets a 502 when the
 remote gateway is down — the switch is a decision about where its data goes,
 and quietly serving it from the other place would undo that decision.
 """

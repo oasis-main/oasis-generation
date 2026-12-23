@@ -8,8 +8,8 @@ party's model map — the Converse API takes an arbitrary model/inference-profil
 id and streams generically.
 
 Auth is the AWS SDK default credential chain (env keys / profile / role): the
-gateway process holds the key, the bots never do — which is the GEN-003 security
-interlock (bot egress collapses to gateway + Telegram).
+gateway process holds the key, the clients never do — which is the GEN-003 security
+interlock (client egress collapses to the gateway).
 """
 
 from __future__ import annotations
@@ -131,8 +131,8 @@ def _resolve_inference(
 # _finish_reason) and the raw value rides on the response as
 # "upstream_stop_reason".
 #
-# WHY (2026-10-17): a fleet bot's reviewer judge got 4 empty replies in a row and
-# denied 4 reach_send calls. Bedrock had returned stopReason
+# WHY (2026-10-17): a one-shot client got 4 empty replies in a row and
+# denied 4 tool calls. Bedrock had returned stopReason
 # "content_filtered" with 0 output tokens; the gateway mapped it correctly but
 # recorded it nowhere, so the cause took a full replay to find.
 _FINISH_REASON = {
@@ -390,7 +390,7 @@ def _message_to_blocks(msg: dict) -> tuple[str, list[dict]]:
 
 # Prompt caching (2026-10-01). Converse caches ONLY up to an explicit
 # `cachePoint` block, and an OpenAI chat body carries no such marker, so before
-# this the gateway sent every fleet turn uncached: September dev Bedrock was
+# this the gateway sent every agent turn uncached: September dev Bedrock was
 # ~$1,001 of input against $0.02 of cache reads (AWS Cost Explorer).
 # Claude on Bedrock allows up to 4 cache points; the gateway places 3, matching
 # Anthropic's prefix order tools -> system -> messages:
@@ -636,7 +636,7 @@ def openai_to_converse(
     amrf: dict[str, Any] = {}
     if thinking_mode == "adaptive":
         # display "summarized": without it Bedrock returns NO thinking text, so
-        # clients (openclaw /reasoning, the Fleet Observatory) see an empty
+        # clients that show the reasoning text see an empty
         # reasoning block, and a long think streams nothing (idle watchdogs
         # fire). Accepted by every adaptive model in the catalog (live probe
         # 2026-10-08: opus 4.7/4.8/5/5.5, sonnet 4.6/5/5.5, haiku 5.5); output

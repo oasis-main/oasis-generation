@@ -1,4 +1,4 @@
-# Builds the gateway image for linux/amd64 (the Hetzner VM, GEN-008) and
+# Builds the gateway image for linux/amd64 (the cloud VM, GEN-008) and
 # publishes it to GHCR. The VM pulls it by digest; the digest is in the job
 # summary. Actions are pinned by commit SHA, not by tag.
 name: gateway-image

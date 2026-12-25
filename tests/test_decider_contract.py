@@ -2,8 +2,10 @@
 
 Three sources of truth, each checked here:
 
-  1. tests/contract/decider_server.py -- a byte copy of the upstream
-     sandbox/decider/decider_server.py (sha256 pinned below). Its validate() and its
+  1. tests/contract/decider_server.py -- a copy of the upstream
+     sandbox/decider/decider_server.py (sha256 pinned below). This repository is
+     public, so the copy leaves out one pointer to private planning notes in the
+     module docstring; every other byte is the same. Its validate() and its
      HTTP handler run against the adapter's requests. When the live upstream file is
      on this machine (OASIS_DECIDER_SERVER, or a sibling upstream checkout), the
      same tests run against it too, so a schema change there fails here.
@@ -22,6 +24,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -34,8 +37,13 @@ from oasis_generation.xservice import (GATE, OUT_OF_SCOPE, REVIEWER_TOOLCALL, VE
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "tests" / "contract"
 VENDORED = CONTRACT / "decider_server.py"
-VENDORED_SHA256 = "2ba7d94f60452c36a366b3ad65722897b60b851126eebb251fd0c50e2962d1c7"
+# The public copy: the upstream file without the pointer to private planning notes.
+VENDORED_SHA256 = "a00ff284ce87ca39f45e0b88d6012a41d7db069e547566e93a5e157ddc24231d"
 RECORDED = json.loads((CONTRACT / "oasis_decider_recorded.json").read_text(encoding="utf-8"))
+# The upstream file that the real image ran when the answers were recorded.
+UPSTREAM_SHA256 = RECORDED["source"]["decider_server_sha256"]
+# The only text the public copy leaves out: " See\n<private notes path>.md §N."
+_PRIVATE_POINTER = re.compile(r" See\n\S+\.md §\d+\.")
 QID = DeciderSidecar.QID
 _RANK = {v: i for i, v in enumerate(VERDICTS)}
 PRE_FIX_BODY = next(c["body"] for c in RECORDED["cases"] if c["name"] == "pre_fix_body")
@@ -95,8 +103,17 @@ def labelsets() -> LabelSets:
 
 def test_vendored_copy_is_byte_pinned():
     got = hashlib.sha256(VENDORED.read_bytes()).hexdigest()
-    assert got == VENDORED_SHA256 == RECORDED["source"]["decider_server_sha256"], \
-        "tests/contract/decider_server.py differs from the recorded sidecar; copy it again from oasis-claw"
+    assert got == VENDORED_SHA256, \
+        ("tests/contract/decider_server.py changed; copy it again from oasis-claw, remove the "
+         "pointer to private planning notes, and pin the new sha256 here")
+
+
+@pytest.mark.skipif(_LIVE is None, reason="no oasis-claw checkout here; set OASIS_DECIDER_SERVER to check it")
+def test_vendored_copy_is_the_upstream_file_without_the_private_pointer():
+    live = _LIVE.read_text(encoding="utf-8")
+    if hashlib.sha256(live.encode("utf-8")).hexdigest() != UPSTREAM_SHA256:
+        pytest.skip("the live upstream file is not the recorded one; the behaviour tests still run on it")
+    assert _PRIVATE_POINTER.sub("", live, count=1) == VENDORED.read_text(encoding="utf-8")
 
 
 def test_adapter_limits_match_the_sidecar(ds):

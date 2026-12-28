@@ -99,7 +99,7 @@ Enabled entries:
 |---|---|---|
 | `bedrock` | `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-4-6`, `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-haiku-4-5`, `claude-haiku-5-5` | `zero` |
 | `bedrock` | `claude-fable-5-2`, `gpt-6-astra`, `gpt-6.1-sol` | `delinked` |
-| `bedrock` | `nova-2-lite`, `glm-5`, `grok-4.7`, `kimi-k3.1`, `deepseek-v3.2`, `minimax-m2.5`, `mistral-large-3`, `devstral-2`, `qwen3-next-80b`, `qwen3-coder-next`, `qwen3-vl-235b`, `nemotron-super-3`, `gemma-3-27b`, `gpt-oss-120b` | `zero` |
+| `bedrock` | `nova-2-lite`, `glm-5`, `grok-4.7`, `kimi-k3.1`, `deepseek-v3.2`, `minimax-m2.5`, `mistral-large-3`, `devstral-2`, `qwen3-next-80b`, `qwen3-coder-next`, `qwen3-vl-235b`, `qwen3-32b`, `qwen3-coder-30b`, `qwen3-235b`, `qwen3-coder-480b`, `nemotron-super-3`, `gemma-3-27b`, `gpt-oss-120b` | `zero` |
 | `bedrock` | `nova-micro` | not set |
 | `bedrock_mantle` | `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` | `delinked` |
 | `vertex` | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` | `delinked` |

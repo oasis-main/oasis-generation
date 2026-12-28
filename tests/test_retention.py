@@ -405,6 +405,8 @@ EXPECTED = {
     "mistral-large-3": "zero", "devstral-2": "zero", "qwen3-next-80b": "zero",
     "qwen3-coder-next": "zero", "qwen3-vl-235b": "zero", "nemotron-super-3": "zero",
     "gemma-3-27b": "zero", "gpt-oss-120b": "zero",
+    # Prod Mantle model list 2026-12-28: `none` is in allowed_modes.
+    "qwen3-32b": "zero", "qwen3-coder-30b": "zero", "qwen3-235b": "zero", "qwen3-coder-480b": "zero",
     # Prod probe 2026-12-18: "data retention mode 'none' is not available".
     "claude-fable-5-2": "delinked",
     # GPT-5.6 / 6 / 6.x: lowest mode `default`.
@@ -440,6 +442,8 @@ NEW_CONVERSE_ZERO = {
     "qwen3-next-80b": "qwen.qwen3-next-80b-a3b", "qwen3-coder-next": "qwen.qwen3-coder-next",
     "qwen3-vl-235b": "qwen.qwen3-vl-235b-a22b", "nemotron-super-3": "nvidia.nemotron-super-3-120b",
     "gemma-3-27b": "google.gemma-3-27b-it", "gpt-oss-120b": "openai.gpt-oss-120b-1:0",
+    "qwen3-32b": "qwen.qwen3-32b-v1:0", "qwen3-coder-30b": "qwen.qwen3-coder-30b-a3b-v1:0",
+    "qwen3-235b": "qwen.qwen3-235b-a22b-2507-v1:0", "qwen3-coder-480b": "qwen.qwen3-coder-480b-a35b-v1:0",
 }
 RECLASSIFIED_ZERO = ("claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-4-6", "glm-5", "nova-2-lite")
 NEW_MANTLE_DELINKED = {

@@ -1071,7 +1071,7 @@ CATALOG: list[CatalogEntry] = [
     # ---- Google Vertex AI / Gemini (vertex backend, GEN-014 section 7.3) -----
     # Roster (decided 2026-12-10): gemini-3.8-flash, gemini-3.5-flash-lite,
     # gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon. Not gemini-4-argon
-    # (deprecated).
+    # (deprecated). Added 2026-12-28: gemini-helium (the id has no "4").
     # Live on dev through Workload Identity Federation since 2026-12-10.
     #
     # Class: ONE rule for all Google models (decided 2026-12-10: each model goes
@@ -1169,6 +1169,36 @@ CATALOG: list[CatalogEntry] = [
         "Context 1,048,576 (input and output together), 65,536 output for one segment. "
         "Thinking level by profile: fast=LOW, balanced=MEDIUM, deep=HIGH (the Google "
         "default); sampling parameters are ignored by Google.",
+    ),
+    CatalogEntry(
+        # The Google id has no "4": a request for gemini-4-helium answers 404.
+        public_id="gemini-helium",
+        provider="google",
+        upstream_id="gemini-helium",
+        tier="vertex",
+        enabled=True,
+        backend="vertex",
+        # The Google developer guide (read 2026-12-28) names Helium a Google
+        # Frontier Model. RC Delinked by the one rule above, as for Neon.
+        min_class="delinked",
+        # NOT CALIBRATED. The value of the 3 Gemini 4 models is used until a
+        # live comparison of countTokens with the billed promptTokenCount. A
+        # count BELOW the billed value is the unsafe direction for the panel
+        # cap (tests/test_vertex.py holds the value).
+        count_fixed=29,
+        count_per_message=5,
+        # Google developer guide, 2026-12-28: MINIMAL / LOW / MEDIUM / HIGH /
+        # XHIGH (Google default HIGH). NOT probed live. MINIMAL and XHIGH only
+        # on an explicit reasoning_effort.
+        inference=_gemini_thinking(("minimal", "low", "medium", "high", "xhigh"), "low", "medium", "high",
+                                   sampling=False),
+        notes="Google Gemini Helium on Vertex AI (general availability 2026-12-18). Added "
+        "2026-12-28 from the Google developer guide and price page; NO live probe yet "
+        "(thinking levels, count overhead). A Google Frontier Model -> RC Delinked by the "
+        "same rule as Neon. Context 1,048,576 (input, thinking and output together), 65,536 "
+        "output for one request. Locations global and us. Thinking level by profile: "
+        "fast=LOW, balanced=MEDIUM, deep=HIGH (the Google default); sampling parameters are "
+        "ignored by Google. Same price as Hydrogen.",
     ),
     CatalogEntry(
         public_id="gemini-4-neon",

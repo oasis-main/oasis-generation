@@ -86,6 +86,8 @@ PROVIDER_COST_PER_1M.update({
     "gemini-3.8-flash": _row(1.50, 7.50, 1.50, 0.15),
     "gemini-3.5-flash-lite": _row(0.30, 2.50, 0.30, 0.03),
     "gemini-4-hydrogen": _row(1.50, 7.50, 1.875, 0.075),
+    # Read 2026-12-28: the same rates as Hydrogen (cache write from 2027-01-12).
+    "gemini-helium": _row(1.50, 7.50, 1.875, 0.075),
     "gemini-4-neon": _row(3.00, 15.00, 3.75, 0.15),
     # Cache write: no price on the Google page (2026-12-10); 1.25 x input like
     # the other Gemini 4 rows. Implicit caching has no write charge.

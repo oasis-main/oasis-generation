@@ -416,7 +416,7 @@ EXPECTED = {
     "nova-micro": None,
     # Gemini on Vertex (GEN-014 section 7.3, no Cloud Master Agreement).
     "gemini-3.8-flash": "delinked", "gemini-3.5-flash-lite": "delinked", "gemini-4-hydrogen": "delinked",
-    "gemini-4-neon": "delinked", "gemini-4-carbon": "delinked",
+    "gemini-4-neon": "delinked", "gemini-4-carbon": "delinked", "gemini-helium": "delinked",
     # Own runner (GEN-014 section 3).
     "gemma-4-12b-coder": "zero", "gemma-4-12b-agentic": "zero",
 }

@@ -22,6 +22,7 @@ from test_browser_stream import client as cap_client
 
 FLASH, LITE, HYDROGEN, NEON = "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon"
 CARBON = "gemini-4-carbon"
+HELIUM = "gemini-helium"          # the Google id has no "4"
 GEMMA, GEMMA_UPSTREAM = "gemma-4-26b-vertex", "gemma-4-26b-a4b-it-maas"
 SAFETY_KEY = "k" * 40
 ON, OFF = "proj-cache-on", "proj-cache-off"
@@ -622,7 +623,7 @@ def test_a_vertex_count_fails_closed(fake):
 
 def test_the_gemini_roster():
     by_id = {e.public_id: e for e in catalog.CATALOG if e.backend == "vertex"}
-    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE, HYDROGEN, NEON, CARBON}   # Mike, 2026-12-10
+    assert {k for k, e in by_id.items() if e.enabled} == {FLASH, LITE, HYDROGEN, NEON, CARBON, HELIUM}   # 2026-12-10; Helium 2026-12-28
     # Gemma on Vertex is an experimental (Pre-GA) endpoint: off until Mike decides.
     assert {k for k, e in by_id.items() if not e.enabled} == {GEMMA}
     assert not any("argon" in k for k in by_id)                                  # Mike: no argon
@@ -638,8 +639,11 @@ def test_the_gemini_roster():
     # The hosted Gemma cannot be taken for an own-runner Gemma.
     assert "vertex" in GEMMA and all(e.backend != "vertex" for e in catalog.CATALOG
                                      if e.public_id.startswith("gemma-4-") and e.public_id != GEMMA)
-    # Only the Gemini 4 models have a count overhead.
-    assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON, CARBON}
+    # Only the Gemini 4 models have a count overhead. Helium takes their value
+    # until a live calibration (catalog comment).
+    assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON, CARBON, HELIUM}
+    assert (by_id[HELIUM].count_fixed, by_id[HELIUM].count_per_message) == (29, 5)
+    assert "gemini-4-helium" not in by_id
     # Calibrated live 2026-12-13 (13 prompt shapes, 2 projects): billed input =
     # countTokens + 29 + 5 for each content, for all 3 Gemini 4 models. Carbon
     # was 26 until 2026-12-11; 26 gives a count 3 BELOW the billed value.
@@ -665,6 +669,7 @@ def test_gemini_cost_rows():
     assert org_spend.call_cost_usd(LITE, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(2.83)
     assert org_spend.call_cost_usd(HYDROGEN, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(9.075)
     assert org_spend.call_cost_usd(NEON, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(18.15)
+    assert org_spend.call_cost_usd(HELIUM, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(9.075)
     assert org_spend.call_cost_usd(CARBON, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(24.20)
     assert org_spend.call_cost_usd(GEMMA, 1_000_000, 1_000_000, cache_read_tokens=1_000_000) == pytest.approx(0.765)
 
@@ -693,7 +698,9 @@ def test_models_list_shows_the_enabled_gemini_models_with_their_class(vertex_env
     assert data[FLASH]["capabilities"]["effort_levels"] == ["low", "medium", "high"]
     assert data[LITE]["capabilities"]["effort_levels"] == ["minimal", "low", "medium", "high"]
     assert data[NEON]["capabilities"]["effort_levels"] == ["low", "medium", "high", "xhigh"]
-    assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON, CARBON))
+    assert data[HELIUM]["capabilities"]["effort_levels"] == ["minimal", "low", "medium", "high", "xhigh"]
+    assert data[HELIUM]["capabilities"]["min_class"] == "delinked"
+    assert all(data[m]["capabilities"]["supports_effort"] for m in (FLASH, LITE, HYDROGEN, NEON, CARBON, HELIUM))
     assert data[FLASH]["capabilities"]["supports_temperature"] is True
     assert data["claude-opus-5-5"]["capabilities"]["min_class"] == "zero"  # allows `none` (GEN-016)
     assert data["glm-5"]["capabilities"]["min_class"] == "zero"            # prod probe 2026-12-18
@@ -788,6 +795,7 @@ def _level(model, **req):
     (LITE, "MINIMAL", "MINIMAL", "HIGH"),
     (HYDROGEN, "LOW", "MEDIUM", "HIGH"),
     (NEON, "LOW", "MEDIUM", "HIGH"),
+    (HELIUM, "LOW", "MEDIUM", "HIGH"),
 ])
 def test_the_profile_sets_the_thinking_level(model, fast, balanced, deep):
     assert _level(model, profile="fast") == fast
@@ -806,6 +814,7 @@ def test_the_profile_sets_the_thinking_level(model, fast, balanced, deep):
     (LITE, "minimal", "MINIMAL"), (LITE, "low", "LOW"), (LITE, "max", "HIGH"),
     (HYDROGEN, "minimal", "LOW"), (HYDROGEN, "xhigh", "XHIGH"), (HYDROGEN, "max", "XHIGH"),
     (NEON, "xhigh", "XHIGH"), (NEON, "medium", "MEDIUM"),
+    (HELIUM, "minimal", "MINIMAL"), (HELIUM, "none", "MINIMAL"), (HELIUM, "xhigh", "XHIGH"), (HELIUM, "max", "XHIGH"),
 ])
 def test_an_explicit_effort_sets_the_level_inside_what_the_model_accepts(model, effort, expected):
     assert _level(model, profile="fast", reasoning_effort=effort) == expected
@@ -832,7 +841,7 @@ def test_every_level_in_the_catalog_is_a_level_google_knows():
         assert list(levels) == sorted(levels, key=vertex._LEVEL_ORDER.index)   # lowest first
         for prof in e.inference.profiles.values():
             assert not levels or prof.effort in levels, f"{e.public_id}: profile level not accepted by the model"
-    # Gemini 4 does not accept MINIMAL; only Gemini 4 has XHIGH.
+    # Gemini 4 does not accept MINIMAL (Helium does); only Gemini 4 and Helium have XHIGH.
     assert "minimal" not in catalog.resolve(HYDROGEN).inference.thinking_levels
     assert "xhigh" not in catalog.resolve(FLASH).inference.thinking_levels
 

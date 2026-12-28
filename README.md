@@ -102,7 +102,7 @@ Enabled entries:
 | `bedrock` | `nova-2-lite`, `glm-5`, `grok-4.7`, `kimi-k3.1`, `deepseek-v3.2`, `minimax-m2.5`, `mistral-large-3`, `devstral-2`, `qwen3-next-80b`, `qwen3-coder-next`, `qwen3-vl-235b`, `nemotron-super-3`, `gemma-3-27b`, `gpt-oss-120b` | `zero` |
 | `bedrock` | `nova-micro` | not set |
 | `bedrock_mantle` | `gpt-5.6-sol`, `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` | `delinked` |
-| `vertex` | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` | `delinked` |
+| `vertex` | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon` | `delinked` |
 | `runner` | `gemma-4-12b-coder`, `gemma-4-12b-agentic` | `zero` |
 
 Disabled entries: `gemma-4-12b-it`, `gemma-4-31b-it`, `deepseek-v4-flash`, `glm-5.2`,

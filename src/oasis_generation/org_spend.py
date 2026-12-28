@@ -103,8 +103,12 @@ PROVIDER_COST_PER_1M.update({
 #   - The others: AWS Price List API. A model with no cache price takes its
 #     input rate for cache_write and cache_read (the gateway sends no cache
 #     points to these models, so both counts are 0 in practice).
-#   - kimi-k3.1 has no row: the Price List has no Kimi K3.1 entry (only Kimi K3,
-#     3.30 / 16.50). It is counted at fallback_cost_per_1m().
+#   - kimi-k3.1: the Price List has no Kimi K3.1 entry (only Kimi K3, 3.30 /
+#     16.50). Its row is the AWS pricing page, "Kimi K3.1 Pro - Highspeed", US
+#     cross-Region profile, read 2026-12-28. The page gives no cache price.
+#   - The Qwen3 rows added 2026-12-28 (qwen3-32b, qwen3-coder-30b, qwen3-235b,
+#     qwen3-coder-480b): AWS Price List API, standard tier, 2026-12-28
+#     (us-east-1; us-east-2 for the two models that are only there).
 BEDROCK_COST_SOURCE = "Bedrock offers + AWS Price List API, us-east-1, 2026-12-18"
 PROVIDER_COST_PER_1M.update({
     "claude-fable-5-2": _row(8.80, 44.00, 11.00, 0.22),
@@ -131,6 +135,11 @@ PROVIDER_COST_PER_1M.update({
     "qwen3-next-80b": _row(0.14, 1.20, 0.14, 0.14),
     "qwen3-coder-next": _row(0.50, 1.20, 0.50, 0.50),
     "qwen3-vl-235b": _row(0.53, 2.66, 0.53, 0.53),
+    "qwen3-32b": _row(0.15, 0.60, 0.15, 0.15),
+    "qwen3-coder-30b": _row(0.15, 0.60, 0.15, 0.15),
+    "qwen3-235b": _row(0.22, 0.88, 0.22, 0.22),
+    "qwen3-coder-480b": _row(0.45, 1.80, 0.45, 0.45),
+    "kimi-k3.1": _row(4.40, 22.00, 4.40, 4.40),
     "nemotron-super-3": _row(0.15, 0.65, 0.15, 0.15),
     "gemma-3-27b": _row(0.23, 0.38, 0.23, 0.23),
     "gpt-oss-120b": _row(0.15, 0.60, 0.15, 0.15),

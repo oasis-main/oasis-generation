@@ -343,12 +343,12 @@ def test_bedrock_rows_added_2026_12_18():
     assert rows["grok-4.7"]["cache_read"] == 0.55 and rows["nova-2-lite"]["cache_read"] == 0.0825
     assert call_cost_usd("glm-5", 1_000_000, 1_000_000) == pytest.approx(1.00 + 3.20)
     assert rows["gpt-6-astra"] == {"input": 11.00, "output": 55.00, "cache_write": 13.75, "cache_read": 1.10}
-    # Every enabled Bedrock model has a row, except kimi-k3.1 (no sourced price) and
-    # nova-micro (no price in the 2026-12-18 data).
+    # Every enabled Bedrock model has a row, except nova-micro (no price in the
+    # 2026-12-18 data).
     from oasis_generation import catalog
     unpriced = {m.public_id for m in catalog.CATALOG
                 if m.enabled and m.backend in ("bedrock", "bedrock_mantle") and m.public_id not in rows}
-    assert unpriced == {"kimi-k3.1", "nova-micro"}
+    assert unpriced == {"nova-micro"}
 
 
 def test_no_priced_model_costs_more_than_the_fallback():
@@ -358,8 +358,17 @@ def test_no_priced_model_costs_more_than_the_fallback():
             assert row[t] <= hi[t], (model, t)
 
 
-def test_kimi_k3_1_counts_at_the_highest_known_cost():
+def test_a_model_with_no_row_counts_at_the_highest_known_cost():
     hi = org_spend.fallback_cost_per_1m()
-    assert "kimi-k3.1" not in org_spend.PROVIDER_COST_PER_1M
+    assert "nova-micro" not in org_spend.PROVIDER_COST_PER_1M
     assert hi["input"] == 11.00 and hi["output"] == 55.00              # GPT-6 Astra
-    assert call_cost_usd("kimi-k3.1", 1_000_000, 1_000_000) == pytest.approx(hi["input"] + hi["output"])
+    assert call_cost_usd("nova-micro", 1_000_000, 1_000_000) == pytest.approx(hi["input"] + hi["output"])
+
+
+def test_rows_added_2026_12_28():
+    # kimi-k3.1: AWS pricing page ("Kimi K3.1 Pro - Highspeed", US profile). Qwen3: AWS Price List.
+    assert call_cost_usd("kimi-k3.1", 1_000_000, 1_000_000) == pytest.approx(4.40 + 22.00)
+    assert call_cost_usd("qwen3-32b", 1_000_000, 1_000_000) == pytest.approx(0.15 + 0.60)
+    assert call_cost_usd("qwen3-coder-30b", 1_000_000, 1_000_000) == pytest.approx(0.15 + 0.60)
+    assert call_cost_usd("qwen3-235b", 1_000_000, 1_000_000) == pytest.approx(0.22 + 0.88)
+    assert call_cost_usd("qwen3-coder-480b", 1_000_000, 1_000_000) == pytest.approx(0.45 + 1.80)

@@ -413,7 +413,7 @@ def upstream_chunks(entry: CatalogEntry, body: dict, settings: Settings,
     of it as labels.safety_identifier (never the id)."""
     if entry.backend == "bedrock":
         return _chunks_from_sse(bedrock.stream(
-            entry.upstream_id, body, settings.bedrock_region, entry.public_id, entry.inference))
+            entry.upstream_id, body, entry.region or settings.bedrock_region, entry.public_id, entry.inference))
     if entry.backend == "bedrock_mantle":
         # GEN-016: the Mantle project of the MODEL's class (None for zero).
         project = retention.mantle_project(entry, settings)

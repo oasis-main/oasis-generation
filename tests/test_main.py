@@ -172,3 +172,31 @@ def test_openai_compat_missing_key_502(monkeypatch):
     )
     assert resp.status_code == 502
     assert "OPENAI_API_KEY" in resp.json()["detail"]
+
+
+def test_a_bedrock_entry_with_a_region_is_called_in_that_region(monkeypatch):
+    # qwen3-235b and qwen3-coder-480b are not hosted in us-east-1 (dev probe 2026-12-28);
+    # every other Converse model is called in the gateway Region.
+    seen = {}
+
+    async def fake_complete(model_id, body, region, public_id, defaults=None):
+        seen[public_id] = (model_id, region)
+        return {
+            "id": "chatcmpl-x", "object": "chat.completion", "created": 0, "model": public_id,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "pong"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    monkeypatch.setattr(bedrock, "complete", fake_complete)
+    for model in ("qwen3-235b", "qwen3-coder-480b", "qwen3-32b", "qwen3-coder-30b"):
+        resp = client.post("/v1/chat/completions",
+                           json={"model": model, "messages": [{"role": "user", "content": "ping"}]})
+        assert resp.status_code == 200, model
+    assert seen["qwen3-235b"] == ("qwen.qwen3-235b-a22b-2507-v1:0", "us-east-2")
+    assert seen["qwen3-coder-480b"] == ("qwen.qwen3-coder-480b-a35b-v1:0", "us-east-2")
+    assert seen["qwen3-32b"] == ("qwen.qwen3-32b-v1:0", "us-east-1")
+    assert seen["qwen3-coder-30b"] == ("qwen.qwen3-coder-30b-a3b-v1:0", "us-east-1")
+    # Only a Converse entry can name a Region.
+    from oasis_generation import catalog
+    assert {e.public_id for e in catalog.CATALOG if e.region} == {"qwen3-235b", "qwen3-coder-480b"}
+    assert all(e.backend == "bedrock" for e in catalog.CATALOG if e.region)

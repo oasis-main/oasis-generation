@@ -193,6 +193,15 @@ class CatalogEntry(BaseModel):
     # Vertex countTokens leaves out the chat framing that Google bills.
     count_fixed: int = 0
     count_per_message: int = 0
+    # bedrock (Converse) only: the AWS Region of the call when the model is not
+    # hosted in the gateway Region (settings.bedrock_region). None = the
+    # gateway Region. Bedrock has no cross-Region inference profile for these
+    # models, so the entry names one Region. The retention route of a Converse
+    # model is the ACCOUNT mode of the Region of the call: an entry with a
+    # Region here is correct only while that Region has the same account mode
+    # as the gateway Region (BEDROCK_ACCOUNT_MODE). The gateway role must also
+    # permit bedrock:InvokeModel in that Region.
+    region: str | None = None
     # GEN-014 section 5 step 1: the lowest retention class that may call this
     # model. None = not classified yet. With RETENTION_CLASS_ENFORCE on
     # (GEN-016, retention.py) a None model answers 403 class_unknown and is
@@ -756,9 +765,10 @@ CATALOG: list[CatalogEntry] = [
         enabled=True,
         backend="bedrock",
         min_class="zero",
-        notes="Moonshot AI Kimi K3.1 via Bedrock Converse (us. inference profile). Input "
-        "text + image. Rejects maxTokens below 16. No price in the AWS Price List on "
-        "2026-12-18 (only Kimi K3): org_spend counts it at the highest known cost. "
+        notes="Moonshot AI Kimi K3.1 via Bedrock Converse (us. inference profile). The AWS "
+        "pricing page names it 'Kimi K3.1 Pro - Highspeed'. Input text + image. Rejects "
+        "maxTokens below 16. Returns reasoning text with no control on our side. Price "
+        "4.40 / 22.00 per 1M tokens in / out (US profile, AWS pricing page 2026-12-28). "
         "Probed 2026-12-18 (prod, mode none).",
     ),
     CatalogEntry(
@@ -834,6 +844,68 @@ CATALOG: list[CatalogEntry] = [
         min_class="zero",
         notes="Qwen3 VL 235B A22B via Bedrock Converse. Input text + image. Probed 2026-12-18 "
         "(prod, mode none).",
+    ),
+    # ---- Qwen3 models added 2026-12-28 ----------------------------------------
+    # Dev probe 2026-12-28: one Converse call each, end_turn. Class: the Mantle
+    # model list of the prod account (us-east-1 and us-east-2, 2026-12-28)
+    # gives `none` in allowed_modes for all four -> zero. Prices: AWS Price
+    # List API, standard tier, 2026-12-28.
+    # Two of them are not hosted in us-east-1 on bedrock-runtime (Converse
+    # answers "The provided model identifier is invalid") and Bedrock has no
+    # inference profile for a Qwen model, so the entry names its Region. The
+    # prod account mode is `none` in us-east-1, us-east-2 and us-west-2
+    # (GetAccountDataRetention, 2026-12-28), so the class holds in us-east-2.
+    CatalogEntry(
+        public_id="qwen3-32b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-32b-v1:0",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Qwen3 32B (dense) via Bedrock Converse. Input text. Context 32K, output 8K. "
+        "0.15 / 0.60 per 1M tokens in / out. Probed 2026-12-28 (dev).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-coder-30b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-coder-30b-a3b-v1:0",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        min_class="zero",
+        notes="Qwen3 Coder 30B A3B Instruct via Bedrock Converse. Input text. Context 256K, "
+        "output 16K. 0.15 / 0.60 per 1M tokens in / out. AWS lifecycle: Legacy from "
+        "2026-09-30, end of life 2027-03-30 (remove the entry before that date). "
+        "Probed 2026-12-28 (dev).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-235b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-235b-a22b-2507-v1:0",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        region="us-east-2",
+        min_class="zero",
+        notes="Qwen3 235B A22B 2507 via Bedrock Converse in us-east-2 (not hosted in "
+        "us-east-1). Input text. Context 256K, output 8K. 0.22 / 0.88 per 1M tokens in / "
+        "out. Not the vision model qwen3-vl-235b. Probed 2026-12-28 (dev, us-east-2 and "
+        "us-west-2).",
+    ),
+    CatalogEntry(
+        public_id="qwen3-coder-480b",
+        provider="qwen",
+        upstream_id="qwen.qwen3-coder-480b-a35b-v1:0",
+        tier="bedrock",
+        enabled=True,
+        backend="bedrock",
+        region="us-east-2",
+        min_class="zero",
+        notes="Qwen3 Coder 480B A35B Instruct via Bedrock Converse in us-east-2 (not hosted "
+        "in us-east-1). Input text. Context 256K, output 16K. 0.45 / 1.80 per 1M tokens in "
+        "/ out. AWS lifecycle: Legacy from 2026-09-30, end of life 2027-03-30 (remove the "
+        "entry before that date). Probed 2026-12-28 (dev, us-east-2 and us-west-2).",
     ),
     CatalogEntry(
         public_id="nemotron-super-3",

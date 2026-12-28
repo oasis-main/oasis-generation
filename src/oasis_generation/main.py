@@ -661,7 +661,7 @@ async def _dispatch_target(tg: Target, body: dict, entry: CatalogEntry | None,
     if tg.kind == "bedrock":
         if entry is None or entry.backend != "bedrock":
             raise HTTPException(502, f"{tg}: model {model!r} has no bedrock catalog entry")
-        region = table.data.bedrock[tg.name].region
+        region = entry.region or table.data.bedrock[tg.name].region
         if body.get("stream"):
             return _logged_stream(request, entry, bedrock.stream(
                 entry.upstream_id, body, region, entry.public_id, entry.inference))
@@ -787,11 +787,11 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
             if body.get("stream"):
                 outcome: dict = {}
                 return _logged_stream(request, entry, bedrock.stream(
-                    entry.upstream_id, body, settings.bedrock_region,
+                    entry.upstream_id, body, entry.region or settings.bedrock_region,
                     entry.public_id, entry.inference, outcome=outcome,
                 ), outcome)
             payload = await bedrock.complete(
-                entry.upstream_id, body, settings.bedrock_region,
+                entry.upstream_id, body, entry.region or settings.bedrock_region,
                 entry.public_id, entry.inference,
             )
             return _logged_json(request, entry, payload)

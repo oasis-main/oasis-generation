@@ -83,6 +83,7 @@ ESTIMATE_ONLY = {
     "grok-4.7", "kimi-k3.1", "deepseek-v3.2", "minimax-m2.5", "mistral-large-3", "devstral-2",
     "qwen3-next-80b", "qwen3-coder-next", "qwen3-vl-235b", "nemotron-super-3", "gemma-3-27b",
     "gpt-oss-120b",
+    "qwen3-32b", "qwen3-coder-30b", "qwen3-235b", "qwen3-coder-480b",   # added 2026-12-28
 }
 
 

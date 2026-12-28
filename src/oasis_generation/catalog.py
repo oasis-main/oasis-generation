@@ -1181,20 +1181,19 @@ CATALOG: list[CatalogEntry] = [
         # The Google developer guide (read 2026-12-28) names Helium a Google
         # Frontier Model. RC Delinked by the one rule above, as for Neon.
         min_class="delinked",
-        # NOT CALIBRATED. The value of the 3 Gemini 4 models is used until a
-        # live comparison of countTokens with the billed promptTokenCount. A
-        # count BELOW the billed value is the unsafe direction for the panel
-        # cap (tests/test_vertex.py holds the value).
+        # Billed promptTokenCount = countTokens + 29 + 5 per content, the same as
+        # the 3 Gemini 4 models (probe 2026-12-28: 7 of 7 shapes exact: 1 / 3 / 5
+        # turns, with and without a system instruction, long text, code).
         count_fixed=29,
         count_per_message=5,
-        # Google developer guide, 2026-12-28: MINIMAL / LOW / MEDIUM / HIGH /
-        # XHIGH (Google default HIGH). NOT probed live. MINIMAL and XHIGH only
-        # on an explicit reasoning_effort.
+        # Accepts MINIMAL / LOW / MEDIUM / HIGH / XHIGH (Google default HIGH;
+        # probe 2026-12-28: HTTP 200 for each level, MINIMAL gave 0 thinking
+        # tokens). MINIMAL and XHIGH only on an explicit reasoning_effort.
         inference=_gemini_thinking(("minimal", "low", "medium", "high", "xhigh"), "low", "medium", "high",
                                    sampling=False),
         notes="Google Gemini Helium on Vertex AI (general availability 2026-12-18). Added "
-        "2026-12-28 from the Google developer guide and price page; NO live probe yet "
-        "(thinking levels, count overhead). A Google Frontier Model -> RC Delinked by the "
+        "2026-12-28; probed live the same day (5 thinking levels, count overhead, one tool "
+        "call round trip with the thought signature). A Google Frontier Model -> RC Delinked by the "
         "same rule as Neon. Context 1,048,576 (input, thinking and output together), 65,536 "
         "output for one request. Locations global and us. Thinking level by profile: "
         "fast=LOW, balanced=MEDIUM, deep=HIGH (the Google default); sampling parameters are "

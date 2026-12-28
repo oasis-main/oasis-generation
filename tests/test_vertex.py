@@ -601,6 +601,8 @@ def test_gemini_3_count_is_the_vertex_count(fake):
     # Dev probe 2026-12-10: countTokens -> billed promptTokenCount.
     (HYDROGEN, 1, 3, 37), (HYDROGEN, 2, 9, 48), (HYDROGEN, 3, 28, 72), (HYDROGEN, 4, 34, 83), (HYDROGEN, 5, 15, 69),
     (NEON, 1, 3, 37), (NEON, 4, 34, 83),
+    # Probe 2026-12-28: countTokens -> billed promptTokenCount.
+    (HELIUM, 1, 6, 40), (HELIUM, 2, 9, 48), (HELIUM, 3, 13, 57), (HELIUM, 4, 13, 62), (HELIUM, 5, 16, 70),
 ])
 def test_gemini_4_count_adds_the_calibrated_overhead(fake, model, messages, vertex_count, billed):
     fake.count = vertex_count
@@ -639,8 +641,8 @@ def test_the_gemini_roster():
     # The hosted Gemma cannot be taken for an own-runner Gemma.
     assert "vertex" in GEMMA and all(e.backend != "vertex" for e in catalog.CATALOG
                                      if e.public_id.startswith("gemma-4-") and e.public_id != GEMMA)
-    # Only the Gemini 4 models have a count overhead. Helium takes their value
-    # until a live calibration (catalog comment).
+    # Only the Gemini 4 models and Helium have a count overhead (Helium: probe
+    # 2026-12-28, 7 of 7 shapes exact with the Gemini 4 value).
     assert {k for k, e in by_id.items() if e.count_fixed or e.count_per_message} == {HYDROGEN, NEON, CARBON, HELIUM}
     assert (by_id[HELIUM].count_fixed, by_id[HELIUM].count_per_message) == (29, 5)
     assert "gemini-4-helium" not in by_id

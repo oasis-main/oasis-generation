@@ -1107,3 +1107,43 @@ def test_the_hosted_gemma_rule_matches_the_billed_counts_of_the_probe():
     rule = token_count.local_tokens.RULES["gemma-4-vertex"]
     for messages, overhead in ((1, 13), (3, 23), (5, 33), (2, 18), (4, 28)):
         assert rule.per_message * messages + rule.fixed == overhead
+
+
+# ---- a small output limit cannot pay for thinking (2026-12-29) -------------------------------
+
+@pytest.mark.parametrize("model", [FLASH, HYDROGEN, NEON, HELIUM, CARBON])
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_a_small_output_limit_lowers_the_thinking_level_to_low(model, effort):
+    # A summary step sends a 4,000-token limit. Thought tokens count in the
+    # limit, and at MEDIUM or HIGH the answer was empty on every call.
+    assert _level(model, reasoning_effort=effort, max_tokens=4000) == "LOW"
+    assert _level(model, reasoning_effort=effort, max_completion_tokens=4000) == "LOW"
+
+
+def test_a_small_output_limit_uses_the_highest_accepted_level_under_low():
+    from types import SimpleNamespace
+    assert vertex._level_for_limit("HIGH", 4000, SimpleNamespace(thinking_levels=("minimal", "high"))) == "MINIMAL"
+    # No level at or under LOW: the lowest accepted level.
+    assert vertex._level_for_limit("HIGH", 4000, SimpleNamespace(thinking_levels=("medium", "high"))) == "MEDIUM"
+    assert _level(LITE, reasoning_effort="high", max_tokens=4000) == "LOW"
+
+
+def test_NEGATIVE_CONTROL_a_profile_limit_does_not_lower_an_explicit_level():
+    # The fast profile gives 4,096. The request sends no limit, so the explicit level stays.
+    assert _level(CARBON, profile="fast", reasoning_effort="high") == "HIGH"
+
+
+@pytest.mark.parametrize("limit", [8192, 16000, 32000])
+def test_NEGATIVE_CONTROL_a_limit_at_or_above_the_threshold_keeps_the_level(limit):
+    assert _level(CARBON, reasoning_effort="high", max_tokens=limit) == "HIGH"
+    assert _level(NEON, reasoning_effort="medium", max_tokens=limit) == "MEDIUM"
+
+
+def test_NEGATIVE_CONTROL_a_small_limit_never_raises_a_level():
+    assert _level(CARBON, reasoning_effort="low", max_tokens=4000) == "LOW"
+    assert _level(LITE, reasoning_effort="minimal", max_tokens=100) == "MINIMAL"
+
+
+def test_the_default_profile_limit_keeps_its_level():
+    # No limit on the request: the balanced profile gives 8,192 and MEDIUM.
+    assert _level(CARBON) == "MEDIUM"

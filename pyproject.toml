@@ -26,6 +26,9 @@ dependencies = [
   # Workload Identity Federation (google-auth, a dependency of this SDK) or
   # Application Default Credentials; no key file. Tested with 3.9.0.
   "google-genai>=3.9",
+  # HTTP/2 for the Vertex client when VERTEX_HTTP2_PING_SECONDS is set
+  # (vertex.py, "HTTP/2 ping"). Pure Python.
+  "h2>=4.1",
 ]
 
 # The gateway stays CPU-slim; the GPU serving stack is an extra so the

@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     vertex_project_cache_off: str = _env("VERTEX_PROJECT_CACHE_OFF", "")
     vertex_provider_cache: Literal["on", "off"] = _env("VERTEX_PROVIDER_CACHE", "on")
     vertex_location: str = _env("VERTEX_LOCATION", "global")
+    # Seconds between HTTP/2 PING frames on an open Vertex call; "0" = off
+    # (HTTP/1.1, no ping). For a network path that closes a connection with no
+    # data byte for 60 s (measured on one consumer VPN service, 2026-12-29).
+    vertex_http2_ping_seconds: str = _env("VERTEX_HTTP2_PING_SECONDS", "0")
     # Workload Identity Federation (no key file). Both set = the gateway's AWS
     # role impersonates this service account. Both empty = Application Default
     # Credentials (local development).

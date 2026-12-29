@@ -52,6 +52,7 @@ fixed part plus 5 tokens per content; the catalog holds that overhead
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -199,30 +200,6 @@ def _level_for_limit(level: str, max_tokens: int, defaults: "InferenceDefaults |
     return accepted[0].upper() if accepted else level
 
 
-
-def _silent_close(exc: BaseException) -> bool:
-    """True when the upstream closed the connection before it sent a byte."""
-    seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if "disconnected without sending a response" in str(cur).lower():
-            return True
-        cur = cur.__cause__ or cur.__context__
-    return False
-
-
-def _level_below(config: dict, defaults: "InferenceDefaults | None") -> str | None:
-    """The next accepted thinking level under the level in `config`, or None."""
-    level = ((config.get("thinking_config") or {}).get("thinking_level") or "").lower()
-    if level not in _LEVEL_ORDER:
-        return None
-    rank = _LEVEL_ORDER.index(level)
-    under = sorted((lv for lv in (defaults.thinking_levels if defaults else ())
-                    if lv in _LEVEL_ORDER and _LEVEL_ORDER.index(lv) < rank), key=_LEVEL_ORDER.index)
-    return under[-1].upper() if under else None
-
-
 class VertexNotConfigured(Exception):
     """No Vertex project for the selected cache setting."""
 
@@ -236,6 +213,7 @@ class Target:
     wif_audience: str = ""
     service_account: str = ""
     aws_region: str = "us-east-1"
+    http2_ping_seconds: float = 0.0
 
 
 def configured(settings: "Settings", cache: bool | None = None) -> bool:
@@ -260,7 +238,18 @@ def target(settings: "Settings", cache: bool | None = None) -> Target:
         wif_audience=settings.vertex_wif_audience.strip(),
         service_account=settings.vertex_service_account.strip(),
         aws_region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or settings.bedrock_region,
+        http2_ping_seconds=_ping_seconds(settings.vertex_http2_ping_seconds),
     )
+
+
+def _ping_seconds(raw: str) -> float:
+    """VERTEX_HTTP2_PING_SECONDS as a number; 0 (off) for an empty, bad or negative value."""
+    try:
+        value = float((raw or "0").strip() or 0)
+    except ValueError:
+        logger.warning("VERTEX_HTTP2_PING_SECONDS=%r is not a number: HTTP/2 ping is off", raw)
+        return 0.0
+    return value if value > 0 else 0.0
 
 
 # ---- credentials and client ---------------------------------------------------------
@@ -307,6 +296,79 @@ def _credentials(tg: Target):
     return creds
 
 
+# ---- HTTP/2 ping ------------------------------------------------------------------------
+#
+# Some network paths close a connection that carries no data byte for 60 s. A
+# Gemini call can be silent for longer: before the first thought summary, and
+# for the full time of a call that is not streamed. Measured 2026-12-29 through
+# one consumer VPN service, the same call each time (about 100 s, not streamed):
+#   - HTTP/1.1 or HTTP/2, no ping: closed at 60.1 s ("Server disconnected
+#     without sending a response"; Google records 499).
+#   - TCP keepalive each 15 s or 20 s: closed at 60.1 s.
+#   - HTTP/2 with a PING frame each 20 s: complete (4 ping replies).
+#   - The same call with the VPN off: complete after 151.6 s with no ping.
+# A PING frame and its reply are data bytes on the connection, so the path sees
+# traffic. The SDK and its HTTP library have no ping function, so the ping is
+# written through the internal HTTP/2 objects of httpcore2. If those objects
+# change, _ping_open_streams sends nothing and logs it once; calls still work.
+
+_ping_warned = False
+
+
+async def _ping_open_streams(pool: Any) -> int:
+    """Send one PING frame on each HTTP/2 connection of `pool` that has an open
+    call. Returns the number of connections that got a ping."""
+    global _ping_warned
+    sent = 0
+    for conn in list(getattr(pool, "connections", None) or []):
+        inner = getattr(conn, "_connection", None)
+        state = getattr(inner, "_h2_state", None)
+        if state is None or not getattr(inner, "_events", None):
+            continue  # HTTP/1.1, not connected yet, or no open call
+        try:
+            async with inner._write_lock:
+                state.ping(os.urandom(8))
+                data = state.data_to_send()
+                if data:
+                    await inner._network_stream.write(data, timeout=5.0)
+            sent += 1
+        except Exception as exc:  # noqa: BLE001 - a ping must never break a call
+            if not _ping_warned:
+                _ping_warned = True
+                logger.warning("vertex HTTP/2 ping failed (%s: %s); later failures are not logged",
+                               type(exc).__name__, exc)
+    return sent
+
+
+async def _ping_loop(pool: Any, seconds: float) -> None:
+    while True:
+        await asyncio.sleep(seconds)
+        await _ping_open_streams(pool)
+
+
+def _ping_transport(seconds: float):
+    """An HTTP/2 transport for the SDK's async client that pings open calls."""
+    import httpx2
+
+    class PingTransport(httpx2.AsyncHTTPTransport):
+        def __init__(self) -> None:
+            super().__init__(http2=True)
+            self._ping_task: asyncio.Task | None = None
+
+        async def handle_async_request(self, request):
+            # Started on the first call, in the event loop that makes the calls.
+            if self._ping_task is None or self._ping_task.done():
+                self._ping_task = asyncio.get_running_loop().create_task(_ping_loop(self._pool, seconds))
+            return await super().handle_async_request(request)
+
+        async def aclose(self) -> None:
+            if self._ping_task is not None:
+                self._ping_task.cancel()
+            await super().aclose()
+
+    return PingTransport()
+
+
 _clients: dict[Target, Any] = {}
 _clients_lock = threading.Lock()
 
@@ -320,9 +382,12 @@ def _client(tg: Target):
             from google import genai
             from google.genai import types
 
+            options: dict[str, Any] = {"timeout": _TIMEOUT_MS}
+            if tg.http2_ping_seconds > 0:
+                options["async_client_args"] = {"transport": _ping_transport(tg.http2_ping_seconds)}
             client = genai.Client(
                 vertexai=True, project=tg.project, location=tg.location, credentials=_credentials(tg),
-                http_options=types.HttpOptions(timeout=_TIMEOUT_MS),
+                http_options=types.HttpOptions(**options),
             )
             _clients[tg] = client
         return client
@@ -963,33 +1028,11 @@ async def stream(
     contents: list[dict] | None = None
     try:
         contents, config = openai_to_genai(body, defaults, safety_id)
-        while True:
-            received = False
-            try:
-                upstream = await _client(tg).aio.models.generate_content_stream(
-                    model=model_id, contents=contents, config=config)
-                async for resp in upstream:
-                    received = True
-                    for delta in reader.deltas(resp):
-                        yield _sse(stamp(base(delta)))
-                break
-            except Exception as exc:  # noqa: BLE001 - only the silent close is handled here
-                # Silent close. Google closes a connection that carries no byte
-                # for 60 s. A model at a high thinking level can stay silent for
-                # that time before its first thought summary (records of
-                # 2026-12-28 and 2026-12-29, gemini-4-carbon HIGH: 7 calls
-                # closed at 60 s with no byte; a repeat at the same level
-                # failed 4 times in sequence). Nothing reached the caller but
-                # the role chunk, so the call is sent again one thinking level
-                # lower, down to the lowest accepted level.
-                lower = None if received else _level_below(config, defaults)
-                if lower is None or not _silent_close(exc):
-                    raise
-                logger.warning(
-                    "vertex stream() silent close model_id=%s: retry with thinking_level %s -> %s",
-                    model_id, config["thinking_config"]["thinking_level"], lower)
-                config = {**config, "thinking_config": {**config["thinking_config"], "thinking_level": lower}}
-                upstream = None
+        upstream = await _client(tg).aio.models.generate_content_stream(
+            model=model_id, contents=contents, config=config)
+        async for resp in upstream:
+            for delta in reader.deltas(resp):
+                yield _sse(stamp(base(delta)))
     except Exception as exc:  # noqa: BLE001 - surface upstream errors into the stream
         # For the usage ledger (main._logged_stream): Google's status and error
         # text, and the role/part shape of the request (no content). The HTTP

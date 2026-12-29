@@ -224,6 +224,7 @@ The gateway never falls back to another model.
 | `VERTEX_PROJECT_CACHE_OFF` | empty | Google Cloud project with caching off. |
 | `VERTEX_PROVIDER_CACHE` | `on` | Selects the project for every call. `off` never falls back to the cache-on project. |
 | `VERTEX_LOCATION` | `global` | Vertex location. |
+| `VERTEX_HTTP2_PING_SECONDS` | `0` (off) | Seconds between HTTP/2 PING frames on an open Vertex call. Set it (for example `20`) when the network path closes a connection that is silent for 60 s. The local compose file sets `20`. |
 | `VERTEX_WIF_AUDIENCE` | empty | Workload Identity Federation (WIF) audience. |
 | `VERTEX_SERVICE_ACCOUNT` | empty | Service account that WIF impersonates. With both WIF values empty, the gateway uses Application Default Credentials. |
 | `VERTEX_SAFETY_ID_KEY` | empty | Secret, 32 characters or more. Key of the keyed hash for `labels.safety_identifier`. Empty = no label. |

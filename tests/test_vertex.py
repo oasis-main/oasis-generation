@@ -63,6 +63,8 @@ TOOL_STREAM = [
 
 
 class FakeStream:
+    exc: Exception | None = None
+
     def __init__(self, items, fail_after=None):
         self.items, self.fail_after, self.closed = list(items), fail_after, False
 
@@ -72,7 +74,7 @@ class FakeStream:
     async def _gen(self):
         for i, item in enumerate(self.items):
             if self.fail_after is not None and i >= self.fail_after:
-                raise RuntimeError("503 UNAVAILABLE")
+                raise self.exc or RuntimeError("503 UNAVAILABLE")
             yield item
 
     async def aclose(self):
@@ -101,7 +103,10 @@ class FakeClient:
 
     async def generate_content_stream(self, **kw):
         self._check(kw)
-        if self.open_exc:
+        if isinstance(self.open_exc, list):
+            if self.open_exc:
+                raise self.open_exc.pop(0)
+        elif self.open_exc:
             raise self.open_exc
         s = FakeStream(self.stream_items, self.fail_after)
         self.streams.append(s)
@@ -1147,3 +1152,71 @@ def test_NEGATIVE_CONTROL_a_small_limit_never_raises_a_level():
 def test_the_default_profile_limit_keeps_its_level():
     # No limit on the request: the balanced profile gives 8,192 and MEDIUM.
     assert _level(CARBON) == "MEDIUM"
+
+
+# ---- silent close: retry one thinking level lower ------------------------------------------
+
+SILENT = "Server disconnected without sending a response."
+
+
+def _silent_exc():
+    try:
+        try:
+            raise ConnectionError(SILENT)
+        except ConnectionError as inner:
+            raise RuntimeError("transport") from inner
+    except RuntimeError as exc:
+        return exc
+
+
+def _levels(f):
+    return [(c["config"].get("thinking_config") or {}).get("thinking_level") for c in f.calls]
+
+
+def test_silent_close_is_sent_again_one_level_lower(fake):
+    fake.open_exc = [_silent_exc()]
+    outcome: dict = {}
+    raw = run_stream({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high"}, outcome, CARBON)
+    ch = chunks_of(raw)
+    assert _levels(fake) == ["HIGH", "MEDIUM"]
+    assert not any("error" in c for c in ch) and outcome["finish_reason"] == "stop"
+    assert [c["choices"][0]["delta"].get("content") for c in ch[1:3]] == ["Hel", "lo"]
+    # One role chunk only: the caller cannot see the first attempt.
+    assert sum(1 for c in ch if c["choices"][0]["delta"].get("role")) == 1
+
+
+def test_silent_close_goes_down_to_the_lowest_level_then_fails(fake):
+    fake.open_exc = [_silent_exc() for _ in range(9)]
+    outcome: dict = {}
+    raw = run_stream({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high"}, outcome, CARBON)
+    levels = _levels(fake)
+    accepted = sorted((lv for lv in catalog.resolve(CARBON).inference.thinking_levels), key=vertex._LEVEL_ORDER.index)
+    want = [lv.upper() for lv in reversed(accepted) if vertex._LEVEL_ORDER.index(lv) <= vertex._LEVEL_ORDER.index("high")]
+    assert levels == want and len(levels) >= 2
+    assert outcome["finish_reason"] == "error"
+    assert any(c.get("error") for c in chunks_of(raw))
+
+
+def test_another_error_is_not_sent_again(fake):
+    fake.open_exc = [RuntimeError("quota exceeded")]
+    outcome: dict = {}
+    run_stream({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high"}, outcome, CARBON)
+    assert _levels(fake) == ["HIGH"] and outcome["finish_reason"] == "error"
+
+
+def test_a_close_after_the_first_chunk_is_not_sent_again(monkeypatch):
+    f = FakeClient(fail_after=1)
+    monkeypatch.setattr(vertex, "_client", lambda tg: f)
+    monkeypatch.setattr(FakeStream, "exc", _silent_exc())
+    outcome: dict = {}
+    run_stream({"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high"}, outcome, CARBON)
+    assert len(f.calls) == 1 and outcome["finish_reason"] == "error"
+
+
+def test_level_below_and_silent_close_helpers():
+    from types import SimpleNamespace
+    d = SimpleNamespace(thinking_levels=("low", "medium", "high"))
+    assert vertex._level_below({"thinking_config": {"thinking_level": "HIGH"}}, d) == "MEDIUM"
+    assert vertex._level_below({"thinking_config": {"thinking_level": "LOW"}}, d) is None
+    assert vertex._level_below({}, d) is None
+    assert vertex._silent_close(_silent_exc()) and not vertex._silent_close(RuntimeError("quota"))

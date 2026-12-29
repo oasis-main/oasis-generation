@@ -199,6 +199,30 @@ def _level_for_limit(level: str, max_tokens: int, defaults: "InferenceDefaults |
     return accepted[0].upper() if accepted else level
 
 
+
+def _silent_close(exc: BaseException) -> bool:
+    """True when the upstream closed the connection before it sent a byte."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if "disconnected without sending a response" in str(cur).lower():
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _level_below(config: dict, defaults: "InferenceDefaults | None") -> str | None:
+    """The next accepted thinking level under the level in `config`, or None."""
+    level = ((config.get("thinking_config") or {}).get("thinking_level") or "").lower()
+    if level not in _LEVEL_ORDER:
+        return None
+    rank = _LEVEL_ORDER.index(level)
+    under = sorted((lv for lv in (defaults.thinking_levels if defaults else ())
+                    if lv in _LEVEL_ORDER and _LEVEL_ORDER.index(lv) < rank), key=_LEVEL_ORDER.index)
+    return under[-1].upper() if under else None
+
+
 class VertexNotConfigured(Exception):
     """No Vertex project for the selected cache setting."""
 
@@ -939,11 +963,33 @@ async def stream(
     contents: list[dict] | None = None
     try:
         contents, config = openai_to_genai(body, defaults, safety_id)
-        upstream = await _client(tg).aio.models.generate_content_stream(
-            model=model_id, contents=contents, config=config)
-        async for resp in upstream:
-            for delta in reader.deltas(resp):
-                yield _sse(stamp(base(delta)))
+        while True:
+            received = False
+            try:
+                upstream = await _client(tg).aio.models.generate_content_stream(
+                    model=model_id, contents=contents, config=config)
+                async for resp in upstream:
+                    received = True
+                    for delta in reader.deltas(resp):
+                        yield _sse(stamp(base(delta)))
+                break
+            except Exception as exc:  # noqa: BLE001 - only the silent close is handled here
+                # Silent close. Google closes a connection that carries no byte
+                # for 60 s. A model at a high thinking level can stay silent for
+                # that time before its first thought summary (records of
+                # 2026-12-28 and 2026-12-29, gemini-4-carbon HIGH: 7 calls
+                # closed at 60 s with no byte; a repeat at the same level
+                # failed 4 times in sequence). Nothing reached the caller but
+                # the role chunk, so the call is sent again one thinking level
+                # lower, down to the lowest accepted level.
+                lower = None if received else _level_below(config, defaults)
+                if lower is None or not _silent_close(exc):
+                    raise
+                logger.warning(
+                    "vertex stream() silent close model_id=%s: retry with thinking_level %s -> %s",
+                    model_id, config["thinking_config"]["thinking_level"], lower)
+                config = {**config, "thinking_config": {**config["thinking_config"], "thinking_level": lower}}
+                upstream = None
     except Exception as exc:  # noqa: BLE001 - surface upstream errors into the stream
         # For the usage ledger (main._logged_stream): Google's status and error
         # text, and the role/part shape of the request (no content). The HTTP

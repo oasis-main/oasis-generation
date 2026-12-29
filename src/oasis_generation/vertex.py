@@ -470,9 +470,17 @@ def openai_to_genai(
     tools = _tools(body)
     if tools:
         config["tools"] = tools
-        tool_config = _tool_config(body.get("tool_choice"))
-        if tool_config:
-            config["tool_config"] = tool_config
+        # Streamed arguments. Without the flag Vertex sends a function call only
+        # when its last argument is complete, so a long call (a file written in
+        # one argument) sends no byte while it is generated, and the connection
+        # is closed after 60 s of silence. Probe 2026-12-28 on gemini-4-neon,
+        # one call of about 70,000 characters: flag off = closed 60.0 s after
+        # the last thought chunk; flag on = complete, 294 chunks, largest gap
+        # 5.3 s. All six enabled Gemini models accept the flag. _Reader folds
+        # the fragments.
+        tool_config = _tool_config(body.get("tool_choice")) or {"function_calling_config": {}}
+        tool_config["function_calling_config"]["stream_function_call_arguments"] = True
+        config["tool_config"] = tool_config
     _check_tools(config)
     return contents, config
 
@@ -543,6 +551,84 @@ def _usage(meta: Any) -> dict | None:
     }
 
 
+# ---- streamed function-call arguments ---------------------------------------------------
+
+# One step of a `json_path` of a partial argument: `.name`, `['name']` or `[3]`.
+_PATH_STEP = re.compile(r"""\.([^.\[\]{}]+)|\[(\d+)\]|\[(?:'([^']*)'|"([^"]*)")\]""")
+
+
+def _path_steps(json_path: str) -> tuple[list[str | int], str]:
+    """(`steps`, `kind`) of a partial-argument path. `$.edits[0].newText` gives
+    (["edits", 0, "newText"], ""). A path that ends with `{}` or `[]` names an
+    object or an array (kind "{}" or "[]"), which can be empty."""
+    kind = ""
+    path = json_path
+    if path.endswith("{}") or path.endswith("[]"):
+        path, kind = path[:-2], path[-2:]
+    if not path.startswith("$"):
+        raise ValueError(f"partial argument path not understood: {json_path!r}")
+    steps: list[str | int] = []
+    pos = 1
+    while pos < len(path):
+        m = _PATH_STEP.match(path, pos)
+        if m is None:
+            raise ValueError(f"partial argument path not understood: {json_path!r}")
+        name, index, single, double = m.groups()
+        steps.append(int(index) if index is not None else next(s for s in (name, single, double) if s is not None))
+        pos = m.end()
+    return steps, kind
+
+
+def _apply_partial_arg(args: dict, partial: Any) -> None:
+    """Fold one streamed fragment into `args` (wire format read on 2026-12-28):
+
+    - `string_value` is one piece of a string; the pieces of one path join in
+      the order of arrival, and an empty piece ends the string;
+    - `number_value` and `bool_value` are whole values;
+    - a path that ends with `{}` or `[]` is an object or an array;
+    - a fragment with a path and no value is null.
+
+    A path that cannot be read raises ValueError: a failed call is better than
+    a tool call with wrong arguments."""
+    json_path = str(getattr(partial, "json_path", None) or "")
+    steps, kind = _path_steps(json_path)
+    if not steps:
+        return  # the root object: `args` is there already
+    node: Any = args
+    for step, following in zip(steps, steps[1:] + [None]):
+        if isinstance(step, int):
+            if not isinstance(node, list):
+                raise ValueError(f"partial argument path does not fit the arguments: {json_path!r}")
+            while len(node) <= step:
+                node.append(None)
+        elif not isinstance(node, dict):
+            raise ValueError(f"partial argument path does not fit the arguments: {json_path!r}")
+        if following is None:
+            break
+        child = node[step] if isinstance(step, int) else node.get(step)
+        if not isinstance(child, (dict, list)):
+            child = [] if isinstance(following, int) else {}
+            node[step] = child
+        node = child
+    key = steps[-1]
+    current = node[key] if isinstance(key, int) else node.get(key)
+    string = getattr(partial, "string_value", None)
+    number = getattr(partial, "number_value", None)
+    boolean = getattr(partial, "bool_value", None)
+    if kind:
+        wanted = dict if kind == "{}" else list
+        if not isinstance(current, wanted):
+            node[key] = wanted()
+    elif string is not None:
+        node[key] = (current if isinstance(current, str) else "") + string
+    elif boolean is not None:
+        node[key] = bool(boolean)
+    elif number is not None:
+        node[key] = int(number) if float(number).is_integer() else float(number)
+    else:
+        node[key] = None
+
+
 class _Reader:
     """Folds GenerateContent responses (one, or the chunks of a stream) into
     OpenAI deltas, and keeps the stop reason, the usage and the response id."""
@@ -552,6 +638,49 @@ class _Reader:
         self.usage: dict | None = None
         self.response_id: str | None = None
         self.tool_calls = 0
+        # The function call whose arguments are still arriving (streamed
+        # arguments): {"id", "name", "sig", "args"}. None between calls.
+        self._open: dict | None = None
+
+    def _close_call(self) -> dict:
+        """The OpenAI delta of the open function call. Ends the call."""
+        open_call, self._open = self._open, None
+        assert open_call is not None
+        call: dict[str, Any] = {
+            "index": self.tool_calls,
+            "id": open_call["id"] or f"call_{uuid.uuid4().hex[:24]}",
+            "type": "function",
+            "function": {"name": open_call["name"], "arguments": json.dumps(open_call["args"])},
+        }
+        sig = open_call["sig"]
+        if isinstance(sig, (bytes, bytearray)) and sig:
+            call["extra_content"] = {"google": {"thought_signature": base64.b64encode(bytes(sig)).decode()}}
+        self.tool_calls += 1
+        return {"tool_calls": [call]}
+
+    def _function_call(self, part: Any, fc: Any) -> list[dict]:
+        """One function_call part. A call arrives whole (`args`), or in parts:
+        the first part has the name, each part can have `partial_args`, and
+        every part but the last has `will_continue`. The caller gets ONE delta
+        with the complete arguments, when the call ends."""
+        out: list[dict] = []
+        name = getattr(fc, "name", None)
+        if name:
+            if self._open is not None:  # a new call ends the call before it
+                out.append(self._close_call())
+            self._open = {
+                "id": getattr(fc, "id", None),
+                "name": name,
+                "sig": getattr(part, "thought_signature", None),
+                "args": dict(getattr(fc, "args", None) or {}),
+            }
+        if self._open is None:
+            return out  # a fragment with no call to belong to
+        for partial in getattr(fc, "partial_args", None) or []:
+            _apply_partial_arg(self._open["args"], partial)
+        if not getattr(fc, "will_continue", None):
+            out.append(self._close_call())
+        return out
 
     def deltas(self, resp: Any) -> list[dict]:
         out: list[dict] = []
@@ -571,25 +700,21 @@ class _Reader:
                 fc = getattr(part, "function_call", None)
                 text = getattr(part, "text", None)
                 if fc is not None:
-                    call: dict[str, Any] = {
-                        "index": self.tool_calls,
-                        "id": getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:24]}",
-                        "type": "function",
-                        "function": {
-                            "name": getattr(fc, "name", None) or "",
-                            "arguments": json.dumps(dict(getattr(fc, "args", None) or {})),
-                        },
-                    }
-                    sig = getattr(part, "thought_signature", None)
-                    if isinstance(sig, (bytes, bytearray)) and sig:
-                        call["extra_content"] = {"google": {"thought_signature": base64.b64encode(bytes(sig)).decode()}}
-                    self.tool_calls += 1
-                    out.append({"tool_calls": [call]})
+                    out.extend(self._function_call(part, fc))
                 elif text:
                     out.append({"reasoning_content": text} if getattr(part, "thought", None) else {"content": text})
             finish = _enum_name(getattr(cand, "finish_reason", None))
             if finish:
                 self.stop_reason = finish
+                if self._open is not None:
+                    # The answer ended inside a call. After STOP the arguments
+                    # are complete. After any other reason (MAX_TOKENS) they
+                    # are cut, and a cut call must not reach the caller: a
+                    # client would run it with half of a file.
+                    if finish == "STOP":
+                        out.append(self._close_call())
+                    else:
+                        self._open = None
         return out
 
     @property

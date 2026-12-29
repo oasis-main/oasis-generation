@@ -270,14 +270,16 @@ def test_user_text_after_tool_results_goes_in_its_own_content():
 
 
 @pytest.mark.parametrize("choice,expected", [
-    ("auto", None),
-    ("required", {"function_calling_config": {"mode": "ANY"}}),
+    ("auto", {}),
+    ("required", {"mode": "ANY"}),
     ({"type": "function", "function": {"name": "get_weather"}},
-     {"function_calling_config": {"mode": "ANY", "allowed_function_names": ["get_weather"]}}),
+     {"mode": "ANY", "allowed_function_names": ["get_weather"]}),
 ])
 def test_tool_choice(choice, expected):
+    """Every call with tools asks for streamed arguments (60 s idle disconnect)."""
     _, config = vertex.openai_to_genai({"messages": [], "tools": [WEATHER], "tool_choice": choice})
-    assert config.get("tool_config") == expected
+    assert config.get("tool_config") == {
+        "function_calling_config": expected | {"stream_function_call_arguments": True}}
     types.GenerateContentConfig(**config)
 
 
@@ -362,6 +364,115 @@ def test_stream_tool_call_carries_the_signature_and_ends_with_tool_calls(fake):
     # What the caller sends back is accepted as it is.
     contents, _ = vertex.openai_to_genai({"messages": [{"role": "assistant", "tool_calls": [tc]}]})
     assert contents[0]["parts"][0]["thought_signature"] == SIG
+
+
+def fc_part(partials=(), will_continue=None, sig=None, **call):
+    """One part of a function call with streamed arguments."""
+    return types.Part(
+        function_call=types.FunctionCall(
+            partial_args=[types.PartialArg(**p) for p in partials] or None, will_continue=will_continue, **call),
+        thought_signature=sig)
+
+
+# The parts of two parallel calls, as Vertex sent them on 2026-12-28 (gemini-4-neon,
+# stream_function_call_arguments on). The values are test values.
+STREAMED_CALLS = [
+    resp([types.Part(text="plan", thought=True)]),
+    resp([fc_part([{"json_path": "$.dry_run", "bool_value": False}], True, SIG, id="call_e", name="edit")]),
+    resp([fc_part([{"json_path": "$.edits[0].newText", "string_value": "bar", "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.edits[0].newText", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.edits[0].oldText", "string_value": "foo", "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.edits[0].oldText", "string_value": ' "q"\nline2', "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.edits[0].oldText", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.edits[0]{}"}], True)]),
+    resp([fc_part([{"json_path": "$.edits[1].newText", "string_value": "baz", "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.edits[1].newText", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.edits[1].oldText", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.edits[1]{}"}], True)]),
+    resp([fc_part([{"json_path": "$.limit", "number_value": 7.0}, {"json_path": "$.meta.note"}], True)]),
+    resp([fc_part([{"json_path": "$.meta.owner", "string_value": "x", "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.meta.owner", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.meta{}"}], True)]),
+    resp([fc_part([{"json_path": "$.path", "string_value": "a.md", "will_continue": True}], True)]),
+    resp([fc_part([{"json_path": "$.path", "string_value": ""}], True)]),
+    resp([fc_part([{"json_path": "$.ratio", "number_value": 0.25}, {"json_path": "$.tags[]"}])]),
+    resp([fc_part(id="call_p", name="ping")]),
+    resp([types.Part(text="")], finish="STOP", usage_meta=usage(prompt=35, cand=16, thoughts=46)),
+]
+EDIT_ARGS = {
+    "dry_run": False,
+    "edits": [{"newText": "bar", "oldText": 'foo "q"\nline2'}, {"newText": "baz", "oldText": ""}],
+    "limit": 7, "meta": {"note": None, "owner": "x"}, "path": "a.md", "ratio": 0.25, "tags": [],
+}
+
+
+def test_streamed_arguments_become_one_complete_tool_call_each(fake):
+    fake.stream_items = STREAMED_CALLS
+    ch = chunks_of(run_stream({"messages": [{"role": "user", "content": "Edit."}], "tools": [WEATHER]}))
+    calls = [tc for c in ch for tc in c["choices"][0]["delta"].get("tool_calls", [])]
+    assert [(tc["index"], tc["id"], tc["function"]["name"]) for tc in calls] == [(0, "call_e", "edit"), (1, "call_p", "ping")]
+    assert json.loads(calls[0]["function"]["arguments"]) == EDIT_ARGS
+    assert '"limit": 7,' in calls[0]["function"]["arguments"]  # a whole number stays an integer
+    assert calls[0]["extra_content"] == {"google": {"thought_signature": SIG_B64}}
+    assert calls[1]["function"]["arguments"] == "{}" and "extra_content" not in calls[1]
+    assert ch[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_a_long_argument_is_joined_and_the_empty_part_ends_the_call(fake):
+    """The shape of a file written in one argument: many pieces, then an empty function_call."""
+    pieces = [f"line {i}\n" for i in range(200)]
+    fake.stream_items = (
+        [resp([fc_part(will_continue=True, id="call_w", name="write")])]
+        + [resp([fc_part([{"json_path": "$.content", "string_value": p, "will_continue": True}], True)]) for p in pieces]
+        + [resp([fc_part()]), resp([types.Part(text="")], finish="STOP")])
+    out = asyncio.run(vertex.complete("gemini-4-neon", {"messages": [{"role": "user", "content": "Write."}],
+                                                        "tools": [WEATHER]}, TG, "gemini-4-neon"))
+    (tc,) = out["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tc["function"]["arguments"]) == {"content": "".join(pieces)}
+    assert out["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_a_call_cut_by_the_output_limit_does_not_reach_the_caller(fake):
+    fake.stream_items = [
+        resp([fc_part(will_continue=True, id="call_w", name="write")]),
+        resp([fc_part([{"json_path": "$.content", "string_value": "half of the fi", "will_continue": True}], True)]),
+        resp([types.Part(text="")], finish="MAX_TOKENS"),
+    ]
+    ch = chunks_of(run_stream({"messages": [{"role": "user", "content": "Write."}], "tools": [WEATHER]}))
+    assert not any("tool_calls" in c["choices"][0]["delta"] for c in ch)
+    assert ch[-1]["choices"][0]["finish_reason"] == "length"
+
+
+def test_a_call_still_open_at_stop_is_given_to_the_caller(fake):
+    fake.stream_items = [
+        resp([fc_part([{"json_path": "$.city", "string_value": "Paris"}], True, id="call_1", name="get_weather")]),
+        resp([types.Part(text="")], finish="STOP"),
+    ]
+    ch = chunks_of(run_stream({"messages": [{"role": "user", "content": "Weather?"}], "tools": [WEATHER]}))
+    (tc,) = [tc for c in ch for tc in c["choices"][0]["delta"].get("tool_calls", [])]
+    assert json.loads(tc["function"]["arguments"]) == {"city": "Paris"}
+
+
+@pytest.mark.parametrize("path,steps,kind", [
+    ("$", [], ""), ("$.a", ["a"], ""), ("$.a.b[2].c", ["a", "b", 2, "c"], ""), ("$.a[0]{}", ["a", 0], "{}"),
+    ("$.tags[]", ["tags"], "[]"), ("$['odd.name'][1]", ["odd.name", 1], ""), ("${}", [], "{}"),
+])
+def test_partial_argument_paths(path, steps, kind):
+    assert vertex._path_steps(path) == (steps, kind)
+
+
+@pytest.mark.parametrize("path", ["", "a.b", "$.a..b", "$.a[x]", "$a"])
+def test_a_path_that_cannot_be_read_fails_the_call(path):
+    with pytest.raises(ValueError):
+        vertex._apply_partial_arg({}, types.PartialArg(json_path=path, string_value="x"))
+
+
+def test_a_path_that_does_not_fit_the_arguments_fails_the_call():
+    args = {"a": "text"}
+    vertex._apply_partial_arg(args, types.PartialArg(json_path="$.a.b", string_value="x"))  # a string gives way
+    assert args == {"a": {"b": "x"}}
+    with pytest.raises(ValueError):
+        vertex._apply_partial_arg(args, types.PartialArg(json_path="$.a[0]", string_value="x"))
 
 
 def test_thought_parts_are_reasoning_content(fake):

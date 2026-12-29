@@ -770,8 +770,13 @@ KEEPALIVE_S = 15.0
 KEEPALIVE_FRAME = b": ping\n\n"
 
 
-async def with_keepalive(gen: AsyncIterator[bytes], interval: float = KEEPALIVE_S) -> AsyncIterator[bytes]:
+async def with_keepalive(gen: AsyncIterator[bytes], interval: float = KEEPALIVE_S,
+                         frame_safe: bool = False) -> AsyncIterator[bytes]:
     """Relay `gen`; send an SSE comment line when nothing was written for `interval` s.
+
+    `frame_safe`: for a relay of raw upstream bytes, where one chunk can end in
+    the middle of an event. The comment line is then sent only when the last
+    relayed chunk ended an event (a blank line), so it never splits an event.
 
     The dev ALB closes a connection that is idle for 60 s, and a long think can
     send nothing for longer. A comment line has no event and no seq; the
@@ -779,19 +784,23 @@ async def with_keepalive(gen: AsyncIterator[bytes], interval: float = KEEPALIVE_
     cancels the pending read, so `gen` sees the cancel and stops its upstream.
     """
     pending: asyncio.Future | None = None
+    at_event_end = True
     try:
         while True:
             if pending is None:
                 pending = asyncio.ensure_future(gen.__anext__())
             done, _ = await asyncio.wait({pending}, timeout=interval)
             if not done:
-                yield KEEPALIVE_FRAME
+                if at_event_end or not frame_safe:
+                    yield KEEPALIVE_FRAME
                 continue
             task, pending = pending, None
             try:
                 chunk = task.result()
             except StopAsyncIteration:
                 return
+            if chunk:
+                at_event_end = chunk.endswith((b"\n\n", b"\r\n\r\n"))
             yield chunk
     finally:
         with anyio.CancelScope(shield=True):

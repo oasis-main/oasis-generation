@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from oasis_generation import org_spend
@@ -23,3 +25,38 @@ def _runner_address_set(monkeypatch):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+
+def converse_events(resp: dict) -> list[dict]:
+    """The ConverseStream events of one converse() response (test double)."""
+    events: list[dict] = [{"messageStart": {"role": "assistant"}}]
+    for i, block in enumerate(((resp.get("output") or {}).get("message") or {}).get("content") or []):
+        if "text" in block:
+            events.append({"contentBlockDelta": {"contentBlockIndex": i, "delta": {"text": block["text"]}}})
+        elif "toolUse" in block:
+            tu = block["toolUse"]
+            events.append({"contentBlockStart": {"contentBlockIndex": i, "start": {
+                "toolUse": {"toolUseId": tu.get("toolUseId"), "name": tu.get("name")}}}})
+            events.append({"contentBlockDelta": {"contentBlockIndex": i, "delta": {
+                "toolUse": {"input": json.dumps(tu.get("input") or {})}}}})
+        elif "reasoningContent" in block:
+            rt = block["reasoningContent"].get("reasoningText") or {}
+            events.append({"contentBlockDelta": {"contentBlockIndex": i, "delta": {
+                "reasoningContent": {"text": rt.get("text", "")}}}})
+        events.append({"contentBlockStop": {"contentBlockIndex": i}})
+    events.append({"messageStop": {"stopReason": resp.get("stopReason")}})
+    events.append({"metadata": {"usage": resp.get("usage") or {}}})
+    return events
+
+
+class StreamFromConverse:
+    """Mixin for a fake Bedrock client that defines converse() only: the gateway
+    opens a stream for each call, so converse_stream() replays that response."""
+
+    def converse_stream(self, **kw):
+        resp = self.converse(**kw)
+        out = {"stream": iter(converse_events(resp))}
+        if resp.get("ResponseMetadata"):
+            out["ResponseMetadata"] = resp["ResponseMetadata"]
+        return out

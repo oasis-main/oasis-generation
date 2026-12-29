@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from oasis_generation import bedrock, main, mantle
 from oasis_generation.config import get_settings
+from conftest import StreamFromConverse  # noqa: E402
 
 client = TestClient(main.app)
 
@@ -84,7 +85,7 @@ def test_non_streamed_carries_raw_stop_reason():
 
 
 def test_complete_logs_filtered_empty_turn(monkeypatch, caplog):
-    class Fake:
+    class Fake(StreamFromConverse):
         def converse(self, **_kw):
             return {
                 "output": {"message": {"role": "assistant", "content": []}},
@@ -208,7 +209,7 @@ def test_ledger_streamed_row_has_stop_reason_and_tokens(monkeypatch, tmp_path):
 def test_ledger_non_streamed_row_has_stop_reason(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "USAGE_LOG", str(tmp_path / "usage" / "requests.jsonl"))
 
-    class Fake:
+    class Fake(StreamFromConverse):
         def converse(self, **_kw):
             return {
                 "output": {"message": {"role": "assistant", "content": [{"text": "pong"}]}},
@@ -234,7 +235,7 @@ def test_ledger_row_records_cache_write_tokens(monkeypatch, tmp_path):
     # parser drops them, so the gateway ledger is where they must show.
     monkeypatch.setattr(main, "USAGE_LOG", str(tmp_path / "usage" / "requests.jsonl"))
 
-    class Fake:
+    class Fake(StreamFromConverse):
         def converse(self, **_kw):
             return {
                 "output": {"message": {"role": "assistant", "content": [{"text": "pong"}]}},
@@ -280,7 +281,7 @@ def test_bedrock_stream_last_chunk_carries_request_id(monkeypatch):
 
 
 def test_bedrock_complete_carries_request_id(monkeypatch):
-    class C:
+    class C(StreamFromConverse):
         def converse(self, **_kw):
             return {"output": {"message": {"content": [{"text": "hi"}]}}, "stopReason": "end_turn",
                     "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},

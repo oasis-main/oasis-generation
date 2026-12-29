@@ -760,14 +760,105 @@ def converse_to_openai(resp: dict, public_id: str, completion_id: str, created: 
     }
 
 
+def _no_stream_for_model(exc: BaseException) -> bool:
+    """True when the provider refused converse_stream() because this model (or
+    this model with tools) has no stream. Nothing was generated in that case."""
+    err = (getattr(exc, "response", None) or {}).get("Error") or {}
+    return err.get("Code") == "ValidationException" and "stream" in str(err.get("Message", "")).lower()
+
+
+def _converse_collected(client: Any, **kwargs: Any) -> dict:
+    """One call as converse_stream(), returned in the shape of a converse() response.
+
+    A call that is not streamed sends no byte until the answer is complete. Some
+    network paths close a connection that is silent for 60 s (measured
+    2026-12-29 through one consumer VPN service: a 100 s converse() call was
+    closed on each attempt and the SDK repeated it 4 times, 305 s in total; the
+    same request as a stream was complete, largest gap 4.6 s). This client is
+    HTTP/1.1, which has no ping, so the stream is the only way to keep data on
+    the connection. The caller still gets one complete response.
+
+    A model with no stream falls back to converse()."""
+    try:
+        resp = client.converse_stream(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - only the "no stream" refusal is handled
+        if not _no_stream_for_model(exc):
+            raise
+        logger.info("bedrock: model %s has no stream; converse() is used", kwargs.get("modelId"))
+        return client.converse(**kwargs)
+    blocks: dict[int, dict] = {}
+    out: dict[str, Any] = {"output": {"message": {"role": "assistant", "content": []}}}
+    if resp.get("ResponseMetadata"):
+        out["ResponseMetadata"] = resp["ResponseMetadata"]
+    for event in resp["stream"]:
+        if "messageStart" in event:
+            out["output"]["message"]["role"] = event["messageStart"].get("role") or "assistant"
+        elif "contentBlockStart" in event:
+            cbs = event["contentBlockStart"]
+            tu = (cbs.get("start") or {}).get("toolUse")
+            if tu:
+                blocks[cbs.get("contentBlockIndex", 0)] = {
+                    "kind": "tool", "id": tu.get("toolUseId") or "", "name": tu.get("name") or "", "input": []}
+        elif "contentBlockDelta" in event:
+            cbd = event["contentBlockDelta"]
+            idx = cbd.get("contentBlockIndex", 0)
+            delta = cbd.get("delta") or {}
+            if "text" in delta:
+                blocks.setdefault(idx, {"kind": "text", "text": []})["text"].append(delta["text"])
+            elif "toolUse" in delta:
+                block = blocks.setdefault(idx, {"kind": "tool", "id": "", "name": "", "input": []})
+                block["input"].append((delta["toolUse"] or {}).get("input") or "")
+            elif "reasoningContent" in delta:
+                rc = delta["reasoningContent"] or {}
+                block = blocks.setdefault(idx, {"kind": "reasoning", "text": [], "signature": None, "redacted": None})
+                if rc.get("text"):
+                    block["text"].append(rc["text"])
+                if rc.get("signature"):
+                    block["signature"] = rc["signature"]
+                if rc.get("redactedContent"):
+                    block["redacted"] = rc["redactedContent"]
+        elif "messageStop" in event:
+            stop = event["messageStop"]
+            out["stopReason"] = stop.get("stopReason")
+            if stop.get("additionalModelResponseFields") is not None:
+                out["additionalModelResponseFields"] = stop["additionalModelResponseFields"]
+        elif "metadata" in event:
+            meta = event["metadata"]
+            out["usage"] = meta.get("usage") or {}
+            if meta.get("metrics"):
+                out["metrics"] = meta["metrics"]
+    content = out["output"]["message"]["content"]
+    for idx in sorted(blocks):
+        block = blocks[idx]
+        if block["kind"] == "text":
+            content.append({"text": "".join(block["text"])})
+        elif block["kind"] == "tool":
+            raw = "".join(block["input"])
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                logger.warning("bedrock: tool input of %s is not complete JSON (%d characters)", block["name"], len(raw))
+                parsed = {}
+            content.append({"toolUse": {"toolUseId": block["id"], "name": block["name"], "input": parsed}})
+        elif block["redacted"] is not None:
+            content.append({"reasoningContent": {"redactedContent": block["redacted"]}})
+        else:
+            text: dict[str, Any] = {"text": "".join(block["text"])}
+            if block["signature"]:
+                text["signature"] = block["signature"]
+            content.append({"reasoningContent": {"reasoningText": text}})
+    return out
+
+
 async def complete(
     model_id: str, body: dict, region: str, public_id: str,
     defaults: "InferenceDefaults | None" = None,
 ) -> dict:
-    """Non-streaming completion. boto3 is sync, so run it off the event loop."""
+    """Non-streaming completion for the caller; a stream to the provider
+    (_converse_collected). boto3 is sync, so run it off the event loop."""
     kwargs = openai_to_converse(body, defaults, prompt_cache=supports_prompt_cache(model_id), cache_key=model_id)
     try:
-        resp = await asyncio.to_thread(_client(region).converse, modelId=model_id, **kwargs)
+        resp = await asyncio.to_thread(_converse_collected, _client(region), modelId=model_id, **kwargs)
     except Exception:
         logger.exception(
             "bedrock complete() failed model_id=%s public_id=%s region=%s",

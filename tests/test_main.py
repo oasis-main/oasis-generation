@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from oasis_generation import bedrock, mantle
 from oasis_generation.config import get_settings
 from oasis_generation.main import app
+from conftest import StreamFromConverse  # noqa: E402
 
 client = TestClient(app)
 
@@ -102,7 +103,7 @@ def test_auth_enforced_when_tokens_configured(monkeypatch):
     assert ok.status_code == 200
 
 
-class _FakeBedrockClient:
+class _FakeBedrockClient(StreamFromConverse):
     def converse(self, **kwargs):
         self.seen = kwargs
         return {

@@ -19,6 +19,7 @@ from oasis_generation.config import Settings, get_settings
 from test_browser_stream import (BEDROCK_EVENTS, ISS, FakeBedrock, auth, body, cap, client,  # noqa: F401
                                  frames, token)
 from test_panel import FakeCounter, ByModel, pbody, ptoken, grant  # noqa: F401
+from conftest import StreamFromConverse  # noqa: E402
 
 PROJECTS = {"delinked": {"us-east-1": "proj_delinked"}, "contribute": {"us-east-1": "proj_contribute"}}
 
@@ -377,7 +378,7 @@ def test_enforce_off_serves_every_model_and_lists_all(cap, mantle_calls, fake_be
 
 
 def test_enforce_off_service_path_unchanged(monkeypatch, mantle_calls):
-    class _Converse:
+    class _Converse(StreamFromConverse):
         def converse(self, **kw):
             return {"output": {"message": {"role": "assistant", "content": [{"text": "pong"}]}},
                     "stopReason": "end_turn", "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}

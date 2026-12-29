@@ -52,6 +52,7 @@ fixed part plus 5 tokens per content; the catalog holds that overhead
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -212,6 +213,7 @@ class Target:
     wif_audience: str = ""
     service_account: str = ""
     aws_region: str = "us-east-1"
+    http2_ping_seconds: float = 0.0
 
 
 def configured(settings: "Settings", cache: bool | None = None) -> bool:
@@ -236,7 +238,18 @@ def target(settings: "Settings", cache: bool | None = None) -> Target:
         wif_audience=settings.vertex_wif_audience.strip(),
         service_account=settings.vertex_service_account.strip(),
         aws_region=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or settings.bedrock_region,
+        http2_ping_seconds=_ping_seconds(settings.vertex_http2_ping_seconds),
     )
+
+
+def _ping_seconds(raw: str) -> float:
+    """VERTEX_HTTP2_PING_SECONDS as a number; 0 (off) for an empty, bad or negative value."""
+    try:
+        value = float((raw or "0").strip() or 0)
+    except ValueError:
+        logger.warning("VERTEX_HTTP2_PING_SECONDS=%r is not a number: HTTP/2 ping is off", raw)
+        return 0.0
+    return value if value > 0 else 0.0
 
 
 # ---- credentials and client ---------------------------------------------------------
@@ -283,6 +296,79 @@ def _credentials(tg: Target):
     return creds
 
 
+# ---- HTTP/2 ping ------------------------------------------------------------------------
+#
+# Some network paths close a connection that carries no data byte for 60 s. A
+# Gemini call can be silent for longer: before the first thought summary, and
+# for the full time of a call that is not streamed. Measured 2026-12-29 through
+# one consumer VPN service, the same call each time (about 100 s, not streamed):
+#   - HTTP/1.1 or HTTP/2, no ping: closed at 60.1 s ("Server disconnected
+#     without sending a response"; Google records 499).
+#   - TCP keepalive each 15 s or 20 s: closed at 60.1 s.
+#   - HTTP/2 with a PING frame each 20 s: complete (4 ping replies).
+#   - The same call with the VPN off: complete after 151.6 s with no ping.
+# A PING frame and its reply are data bytes on the connection, so the path sees
+# traffic. The SDK and its HTTP library have no ping function, so the ping is
+# written through the internal HTTP/2 objects of httpcore2. If those objects
+# change, _ping_open_streams sends nothing and logs it once; calls still work.
+
+_ping_warned = False
+
+
+async def _ping_open_streams(pool: Any) -> int:
+    """Send one PING frame on each HTTP/2 connection of `pool` that has an open
+    call. Returns the number of connections that got a ping."""
+    global _ping_warned
+    sent = 0
+    for conn in list(getattr(pool, "connections", None) or []):
+        inner = getattr(conn, "_connection", None)
+        state = getattr(inner, "_h2_state", None)
+        if state is None or not getattr(inner, "_events", None):
+            continue  # HTTP/1.1, not connected yet, or no open call
+        try:
+            async with inner._write_lock:
+                state.ping(os.urandom(8))
+                data = state.data_to_send()
+                if data:
+                    await inner._network_stream.write(data, timeout=5.0)
+            sent += 1
+        except Exception as exc:  # noqa: BLE001 - a ping must never break a call
+            if not _ping_warned:
+                _ping_warned = True
+                logger.warning("vertex HTTP/2 ping failed (%s: %s); later failures are not logged",
+                               type(exc).__name__, exc)
+    return sent
+
+
+async def _ping_loop(pool: Any, seconds: float) -> None:
+    while True:
+        await asyncio.sleep(seconds)
+        await _ping_open_streams(pool)
+
+
+def _ping_transport(seconds: float):
+    """An HTTP/2 transport for the SDK's async client that pings open calls."""
+    import httpx2
+
+    class PingTransport(httpx2.AsyncHTTPTransport):
+        def __init__(self) -> None:
+            super().__init__(http2=True)
+            self._ping_task: asyncio.Task | None = None
+
+        async def handle_async_request(self, request):
+            # Started on the first call, in the event loop that makes the calls.
+            if self._ping_task is None or self._ping_task.done():
+                self._ping_task = asyncio.get_running_loop().create_task(_ping_loop(self._pool, seconds))
+            return await super().handle_async_request(request)
+
+        async def aclose(self) -> None:
+            if self._ping_task is not None:
+                self._ping_task.cancel()
+            await super().aclose()
+
+    return PingTransport()
+
+
 _clients: dict[Target, Any] = {}
 _clients_lock = threading.Lock()
 
@@ -296,9 +382,12 @@ def _client(tg: Target):
             from google import genai
             from google.genai import types
 
+            options: dict[str, Any] = {"timeout": _TIMEOUT_MS}
+            if tg.http2_ping_seconds > 0:
+                options["async_client_args"] = {"transport": _ping_transport(tg.http2_ping_seconds)}
             client = genai.Client(
                 vertexai=True, project=tg.project, location=tg.location, credentials=_credentials(tg),
-                http_options=types.HttpOptions(timeout=_TIMEOUT_MS),
+                http_options=types.HttpOptions(**options),
             )
             _clients[tg] = client
         return client

@@ -697,3 +697,103 @@ def test_no_divergence_detail_when_history_is_stable():
     grown["messages"] += [{"role": "assistant", "content": "ok2"}, {"role": "user", "content": "third"}]
     info = bedrock._add_cache_points(bedrock.openai_to_converse(grown), "m")
     assert info["history"] == "yes" and info["diverge"] == ""
+
+
+# ---- a call that is not streamed uses a stream to the provider ------------------------------
+
+class _Refused(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.response = {"Error": {"Code": code, "Message": message}}
+
+
+_STREAM_EVENTS = [
+    {"messageStart": {"role": "assistant"}},
+    {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "Think "}}}},
+    {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "first."}}}},
+    {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "sig-1"}}}},
+    {"contentBlockStop": {"contentBlockIndex": 0}},
+    {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": "Hel"}}},
+    {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": "lo"}}},
+    {"contentBlockStop": {"contentBlockIndex": 1}},
+    {"contentBlockStart": {"contentBlockIndex": 2, "start": {"toolUse": {"toolUseId": "t1", "name": "get_weather"}}}},
+    {"contentBlockDelta": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": '{"city": "Par'}}}},
+    {"contentBlockDelta": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": 'is"}'}}}},
+    {"contentBlockStop": {"contentBlockIndex": 2}},
+    {"messageStop": {"stopReason": "tool_use"}},
+    {"metadata": {"usage": {"inputTokens": 7, "outputTokens": 9, "totalTokens": 16, "cacheReadInputTokens": 3}}},
+]
+
+
+class _StreamOnly:
+    """converse() must not be called: the gateway opens a stream."""
+
+    def __init__(self, events=_STREAM_EVENTS, open_exc=None):
+        self.events, self.open_exc, self.stream_calls, self.plain_calls = events, open_exc, 0, 0
+
+    def converse_stream(self, **kw):
+        self.stream_calls += 1
+        if self.open_exc:
+            raise self.open_exc
+        return {"stream": iter(self.events), "ResponseMetadata": {"RequestId": "rid-9"}}
+
+    def converse(self, **kw):
+        self.plain_calls += 1
+        return {"output": {"message": {"content": [{"text": "plain"}]}}, "stopReason": "end_turn",
+                "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}
+
+
+def _complete(monkeypatch, fake):
+    import asyncio
+    monkeypatch.setattr(bedrock, "_client", lambda region: fake)
+    return asyncio.run(bedrock.complete("m", {"messages": [{"role": "user", "content": "x"}]}, "us-east-1", "p"))
+
+
+def test_complete_opens_a_stream_and_returns_one_response(monkeypatch):
+    fake = _StreamOnly()
+    out = _complete(monkeypatch, fake)
+    assert (fake.stream_calls, fake.plain_calls) == (1, 0)
+    msg = out["choices"][0]["message"]
+    assert msg["content"] == "Hello" and msg["reasoning_content"] == "Think first."
+    call = msg["tool_calls"][0]
+    assert call["id"] == "t1" and call["function"]["name"] == "get_weather"
+    assert json.loads(call["function"]["arguments"]) == {"city": "Paris"}
+    assert out["choices"][0]["finish_reason"] == "tool_calls"
+    assert out["choices"][0]["upstream_stop_reason"] == "tool_use"
+    assert out["usage"]["prompt_tokens"] == 10 and out["usage"]["completion_tokens"] == 9
+    assert out["usage"]["prompt_tokens_details"]["cached_tokens"] == 3
+    assert out["upstream_request_id"] == "rid-9"
+    assert out["object"] == "chat.completion"
+
+
+def test_collected_response_has_the_converse_shape():
+    resp = bedrock._converse_collected(_StreamOnly(), modelId="m")
+    content = resp["output"]["message"]["content"]
+    assert content[0] == {"reasoningContent": {"reasoningText": {"text": "Think first.", "signature": "sig-1"}}}
+    assert content[1] == {"text": "Hello"}
+    assert content[2] == {"toolUse": {"toolUseId": "t1", "name": "get_weather", "input": {"city": "Paris"}}}
+    assert resp["stopReason"] == "tool_use" and resp["usage"]["totalTokens"] == 16
+
+
+def test_a_model_with_no_stream_falls_back_to_converse(monkeypatch):
+    fake = _StreamOnly(open_exc=_Refused("ValidationException", "This model doesn't support streaming with tool use."))
+    out = _complete(monkeypatch, fake)
+    assert (fake.stream_calls, fake.plain_calls) == (1, 1)
+    assert out["choices"][0]["message"]["content"] == "plain"
+
+
+def test_another_refusal_does_not_fall_back(monkeypatch):
+    import pytest
+    for exc in (_Refused("ThrottlingException", "Too many requests"), _Refused("ValidationException", "max tokens too large")):
+        fake = _StreamOnly(open_exc=exc)
+        with pytest.raises(_Refused):
+            _complete(monkeypatch, fake)
+        assert fake.plain_calls == 0
+
+
+def test_tool_input_that_is_not_complete_json_becomes_an_empty_object():
+    events = [e for e in _STREAM_EVENTS
+              if ((e.get("contentBlockDelta") or {}).get("delta") or {}).get("toolUse", {}).get("input") != 'is"}']
+    assert len(events) == len(_STREAM_EVENTS) - 1
+    resp = bedrock._converse_collected(_StreamOnly(events), modelId="m")
+    assert resp["output"]["message"]["content"][2]["toolUse"]["input"] == {}

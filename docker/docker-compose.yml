@@ -31,6 +31,10 @@ services:
       # Bedrock backend. Credentials themselves come from env_file
       # (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY); this is just the region.
       OASIS_GENERATION_BEDROCK_REGION: ${OASIS_GENERATION_BEDROCK_REGION:-us-east-1}
+      # HTTP/2 PING each N seconds on an open Vertex call (vertex.py). On by
+      # default for local dev: a local network path (a VPN, for example) can
+      # close a connection that is silent for 60 s. "0" turns it off.
+      VERTEX_HTTP2_PING_SECONDS: ${VERTEX_HTTP2_PING_SECONDS:-20}
       # Per-client route switch (src/oasis_generation/remote.py). The remote
       # gateway URL is not secret; its token and the admin token are
       # FILES in the read-only secrets mount below, never env vars.

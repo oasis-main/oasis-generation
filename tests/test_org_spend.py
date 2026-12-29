@@ -17,6 +17,7 @@ from oasis_generation.org_spend import (OrgSpendPool, SpendPools, call_cost_usd,
                                         seconds_to_next_utc_day, seconds_to_next_utc_month)
 
 from tests.test_browser_stream import BEDROCK_EVENTS, FakeBedrock, auth, body, cap, client, frames  # noqa: F401
+from conftest import StreamFromConverse  # noqa: E402
 
 
 def ts(y, m, d, hh=0, mm=0, ss=0):
@@ -202,7 +203,7 @@ def test_health_shows_pools(cap):
 
 # ---- service-token route (/v1/chat/completions) ------------------------------------
 
-class _FakeConverse:
+class _FakeConverse(StreamFromConverse):
     calls = 0
 
     def converse(self, **kw):

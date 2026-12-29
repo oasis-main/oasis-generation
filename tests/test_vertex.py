@@ -1147,3 +1147,86 @@ def test_NEGATIVE_CONTROL_a_small_limit_never_raises_a_level():
 def test_the_default_profile_limit_keeps_its_level():
     # No limit on the request: the balanced profile gives 8,192 and MEDIUM.
     assert _level(CARBON) == "MEDIUM"
+
+
+# ---- HTTP/2 ping ----------------------------------------------------------------------------
+
+class _FakeNet:
+    def __init__(self, fail=False):
+        self.written: list[bytes] = []
+        self.fail = fail
+
+    async def write(self, data, timeout=None):
+        if self.fail:
+            raise OSError("broken pipe")
+        self.written.append(data)
+
+
+def _h2_conn(open_call=True, fail=False):
+    import h2.config
+    import h2.connection
+    from types import SimpleNamespace
+    state = h2.connection.H2Connection(h2.config.H2Configuration(client_side=True))
+    state.initiate_connection()
+    state.data_to_send()  # the preface is not part of the check
+    inner = SimpleNamespace(_h2_state=state, _events={1: []} if open_call else {},
+                            _write_lock=asyncio.Lock(), _network_stream=_FakeNet(fail))
+    return SimpleNamespace(_connection=inner)
+
+
+def test_ping_goes_to_each_http2_connection_with_an_open_call():
+    import h2.config
+    import h2.connection
+    import h2.events
+    from types import SimpleNamespace
+
+    async def go():
+        busy, idle = _h2_conn(), _h2_conn(open_call=False)
+        http11 = SimpleNamespace(_connection=SimpleNamespace())
+        not_connected = SimpleNamespace(_connection=None)
+        pool = SimpleNamespace(connections=[busy, idle, http11, not_connected])
+        assert await vertex._ping_open_streams(pool) == 1
+        assert idle._connection._network_stream.written == []
+        return b"".join(busy._connection._network_stream.written)
+
+    wire = asyncio.run(go())
+    # A real HTTP/2 server reads the bytes as one PING frame.
+    server = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False))
+    server.initiate_connection()
+    client = h2.connection.H2Connection(h2.config.H2Configuration(client_side=True))
+    client.initiate_connection()
+    events = server.receive_data(client.data_to_send() + wire)
+    assert sum(isinstance(e, h2.events.PingReceived) for e in events) == 1
+
+
+def test_a_failed_ping_does_not_raise(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(vertex, "_ping_warned", False)
+    pool = SimpleNamespace(connections=[_h2_conn(fail=True), _h2_conn()])
+    assert asyncio.run(vertex._ping_open_streams(pool)) == 1
+    assert asyncio.run(vertex._ping_open_streams(SimpleNamespace())) == 0
+
+
+def test_ping_seconds_setting(monkeypatch, vertex_env):
+    assert vertex._ping_seconds("20") == 20.0 and vertex._ping_seconds(" 7.5 ") == 7.5
+    assert vertex._ping_seconds("") == 0.0 and vertex._ping_seconds("-3") == 0.0 and vertex._ping_seconds("x") == 0.0
+    assert vertex.target(get_settings()).http2_ping_seconds == 0.0  # off by default
+    monkeypatch.setenv("VERTEX_HTTP2_PING_SECONDS", "20")
+    get_settings.cache_clear()
+    assert vertex.target(get_settings()).http2_ping_seconds == 20.0
+
+
+def test_client_uses_http2_only_when_the_ping_is_on(monkeypatch):
+    from google.auth.credentials import AnonymousCredentials
+    monkeypatch.setattr(vertex, "_credentials", lambda tg: AnonymousCredentials())
+    monkeypatch.setattr(vertex, "_clients", {})
+    off = vertex._client(vertex.Target(project="p-off"))
+    on = vertex._client(vertex.Target(project="p-on", http2_ping_seconds=20.0))
+    args_off = off._api_client._http_options.async_client_args or {}
+    args_on = on._api_client._http_options.async_client_args or {}
+    assert "transport" not in args_off
+    transport = args_on["transport"]
+    assert type(transport).__name__ == "PingTransport"
+    # The SDK's async client must use this transport, and the pool must be HTTP/2.
+    assert on._api_client._async_httpx_client._transport is transport
+    assert transport._pool._http2 is True

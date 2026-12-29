@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from oasis_generation import bedrock, browser_stream as bs, catalog, main, mantle
 from oasis_generation.capability import b64u
 from oasis_generation.config import get_settings
+from conftest import StreamFromConverse  # noqa: E402
 
 ISS = "https://auth.test.cloud.oasis-x.io"
 KID = "test-kid-1"
@@ -671,7 +672,7 @@ def test_both_mode_service_tokens_and_capability(cap, monkeypatch):
     assert client.post("/v1/chat/completions", headers=auth(),
                        json={"model": "claude-sonnet-5", "messages": []}).status_code == 401
     # Service-token callers are not metered by the usage-event path.
-    monkeypatch.setattr(bedrock, "_client", lambda region: type("F", (), {
+    monkeypatch.setattr(bedrock, "_client", lambda region: type("F", (StreamFromConverse,), {
         "converse": lambda self, **kw: {"output": {"message": {"content": [{"text": "ok"}]}},
                                         "stopReason": "end_turn",
                                         "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}})())

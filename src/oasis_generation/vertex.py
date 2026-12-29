@@ -168,6 +168,37 @@ def _thinking_level(body: dict, defaults: "InferenceDefaults | None") -> str | N
     return accepted[-1].upper()
 
 
+# Google counts thought tokens in max_output_tokens. Below this limit a request
+# cannot pay for thinking above LOW.
+_SMALL_OUTPUT_LIMIT = 8192
+
+
+def _level_for_limit(level: str, max_tokens: int, defaults: "InferenceDefaults | None") -> str:
+    """The thinking level a request with this output limit can pay for.
+
+    Probe 2026-12-29, one summary request of about 1,500 words:
+      - limit 4,000, MEDIUM or HIGH (gemini-4-carbon, gemini-4-neon,
+        gemini-helium): 4,000 thought tokens, 0 characters of text, MAX_TOKENS.
+      - limit 12,000, HIGH (gemini-4-carbon): 12,000 thought tokens, 0 characters.
+      - limit 4,000, LOW (gemini-4-carbon): 0 thought tokens, 10,677 characters, STOP.
+      - limit 32,000 (gemini-4-carbon): MEDIUM used 5,444 thought tokens, HIGH 16,889.
+    So a caller that asks for a short answer (a summary step with a 4,000-token
+    limit) got an empty answer on every call. Under _SMALL_OUTPUT_LIMIT the level
+    is lowered to LOW, or to the highest accepted level under LOW; a model with
+    no such level keeps its lowest level. A level is never raised."""
+    if max_tokens >= _SMALL_OUTPUT_LIMIT:
+        return level
+    low = _LEVEL_ORDER.index("low")
+    if _LEVEL_ORDER.index(level.lower()) <= low:
+        return level
+    accepted = sorted((lv for lv in (defaults.thinking_levels if defaults else ())
+                       if lv in _LEVEL_ORDER), key=_LEVEL_ORDER.index)
+    at_or_under = [lv for lv in accepted if _LEVEL_ORDER.index(lv) <= low]
+    if at_or_under:
+        return at_or_under[-1].upper()
+    return accepted[0].upper() if accepted else level
+
+
 class VertexNotConfigured(Exception):
     """No Vertex project for the selected cache setting."""
 
@@ -449,6 +480,10 @@ def openai_to_genai(
     config: dict[str, Any] = {"max_output_tokens": max_tokens}
     level = _thinking_level(body, defaults)
     if level:
+        # Only a limit that the request itself sends: a profile sets its own
+        # level and limit together.
+        if body.get("max_tokens") or body.get("max_completion_tokens"):
+            level = _level_for_limit(level, max_tokens, defaults)
         # include_thoughts: Google then sends thought summaries while the model
         # thinks. Without them the connection carries no byte until the answer
         # starts, and it is closed after 60 s of silence ("Server disconnected

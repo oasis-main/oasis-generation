@@ -29,7 +29,7 @@ def _teardown():
 
 
 def _fake_proxy(record, fail=()):
-    async def proxy(body, entry, base_url, settings, headers, request=None):
+    async def proxy(body, entry, base_url, settings, headers, request=None, **_kw):
         record.append(base_url)
         if base_url in fail:
             raise main.HTTPException(502, "down")

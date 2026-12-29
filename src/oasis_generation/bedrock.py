@@ -980,6 +980,8 @@ async def _relay(queue, base, outcome, model_id, public_id, include_usage,
     finish_reason = "stop"
     stop_reason: str | None = None
     usage: dict | None = None
+    # A failed call, for the usage ledger: the error text and status 502.
+    failure: dict = {}
     # Converse indexes content blocks (text and tool calls share one sequence);
     # OpenAI indexes tool_calls on their own. Map block index -> tool_call index.
     tool_index_by_block: dict[int, int] = {}
@@ -991,6 +993,7 @@ async def _relay(queue, base, outcome, model_id, public_id, include_usage,
         if kind == "error":
             # Emit a terminal error frame, then close cleanly.
             stop_reason = "gateway_error"
+            failure = {"error": f"{type(payload).__name__}: {payload}"[:500], "upstream_status": 502}
             err = base({}, "stop") | {"error": str(payload)}
             if (meta or {}).get("upstream_request_id"):
                 err["upstream_request_id"] = meta["upstream_request_id"]
@@ -1035,7 +1038,10 @@ async def _relay(queue, base, outcome, model_id, public_id, include_usage,
             usage = _usage(event["metadata"].get("usage"))
 
     if outcome is not None:
-        outcome.update(stop_reason=stop_reason, finish_reason=finish_reason, usage=usage)
+        # The client's last chunk keeps finish_reason "stop"; the ledger row of
+        # a failed call says "error" (same rule as vertex.stream).
+        outcome.update(stop_reason=stop_reason, finish_reason="error" if failure else finish_reason,
+                       usage=usage, **failure)
     _log_outcome(model_id, public_id, stop_reason, usage, streamed=True)
     final = base({}, finish_reason)
     if stop_reason:

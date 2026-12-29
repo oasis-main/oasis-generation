@@ -189,3 +189,57 @@ def test_require_auth_without_tokens_refuses(monkeypatch):
     get_settings.cache_clear()
     assert client.get("/v1/models").status_code == 200
     main._refuse_open_deployment()
+
+
+# ---- GEN-017: a chat call that is not streamed opens a stream to the remote gateway ----
+
+def _sse(*objs) -> bytes:
+    return b"".join(b"data: " + json.dumps(o).encode() + b"\n\n" for o in objs) + b"data: [DONE]\n\n"
+
+
+def test_remote_call_not_streamed_is_collected_from_a_stream(env, monkeypatch):
+    sent = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        sent.append(body)
+        chunk = lambda delta, fin=None: {"id": "r1", "object": "chat.completion.chunk", "created": 7,  # noqa: E731
+                                         "model": body["model"],
+                                         "choices": [{"index": 0, "delta": delta, "finish_reason": fin}]}
+        last = chunk({}, "stop") | {"usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(
+            chunk({"role": "assistant"}), chunk({"content": "from "}), chunk({"content": "remote"}), last))
+
+    monkeypatch.setattr(main, "_remote_transport", httpx.MockTransport(handler))
+    client.put("/admin/routing/alpha", headers=ADMIN, json={"target": "remote"})
+    resp = _chat(BOT)
+    assert resp.status_code == 200
+    # The caller did not ask for a stream; the gateway did.
+    assert sent[-1]["stream"] is True and sent[-1]["stream_options"]["include_usage"] is True
+    out = resp.json()
+    assert out["object"] == "chat.completion" and out["id"] == "r1"
+    assert out["choices"][0]["message"]["content"] == "from remote"
+    assert out["choices"][0]["finish_reason"] == "stop"
+    rows = [json.loads(l) for l in (env["tmp"] / "usage" / "requests.jsonl").read_text().splitlines()]
+    assert rows[-1]["backend"] == "remote" and rows[-1]["streamed"] is False
+    assert rows[-1]["prompt_tokens"] == 5 and rows[-1]["status"] == 200
+
+
+def test_remote_failure_gets_a_ledger_row(env, monkeypatch):
+    def down(req):
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(main, "_remote_transport", httpx.MockTransport(down))
+    client.put("/admin/routing/alpha", headers=ADMIN, json={"target": "remote"})
+    assert _chat(BOT).status_code == 502
+    rows = [json.loads(l) for l in (env["tmp"] / "usage" / "requests.jsonl").read_text().splitlines()]
+    assert rows[-1]["backend"] == "remote" and rows[-1]["status"] == 502
+    assert rows[-1]["finish_reason"] == "error" and "ConnectError" in rows[-1]["error"]
+
+
+def test_remote_stream_checks_the_status_before_the_caller_gets_200(env, monkeypatch):
+    monkeypatch.setattr(main, "_remote_transport", httpx.MockTransport(
+        lambda req: httpx.Response(429, json={"error": {"message": "pool cap"}})))
+    client.put("/admin/routing/alpha", headers=ADMIN, json={"target": "remote"})
+    resp = client.post("/v1/chat/completions", headers=BOT, json={
+        "model": "claude-sonnet-5", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+    assert resp.status_code == 429 and resp.json()["error"]["message"] == "pool cap"

@@ -17,6 +17,7 @@ the gateway. Wake-on-request lands behind the same routes later (GEN-004).
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -333,13 +334,134 @@ def _local_models(settings: Settings, effective: str = retention.DEFAULT_CLASS,
     return {"object": "list", "data": data}
 
 
+# ---- OpenAI-compatible upstreams: runner, own pool, remote gateway (GEN-017) -----------
+#
+# A connection that carries no data byte can be closed by a device on the
+# network path (60 s measured on one path, 2026-12-29). So:
+#   - the gateway opens a stream to the upstream for each chat call, also when
+#     the caller did not ask for one, and collects the chunks (_collect_chat_stream);
+#   - the upstream status is read before the caller gets a 200;
+#   - a failed call gets a ledger row with the error text.
+
+_ERROR_TEXT_MAX = 500
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"[:_ERROR_TEXT_MAX]
+
+
+def _wants_collect(body: dict) -> bool:
+    """A call that is not streamed and that _collect_chat_stream can rebuild:
+    one choice, no logprobs."""
+    return not body.get("stream") and (body.get("n") or 1) == 1 and not body.get("logprobs")
+
+
+def _stream_body(body: dict) -> dict:
+    opts = {**(body.get("stream_options") or {}), "include_usage": True}
+    return {**body, "stream": True, "stream_options": opts}
+
+
+async def _open_upstream(client: httpx.AsyncClient, method: str, url: str,
+                         body: dict | None, headers: dict | None) -> httpx.Response:
+    """Send one request and return the response with its body not yet read."""
+    return await client.send(client.build_request(method, url, json=body, headers=headers), stream=True)
+
+
+async def _collect_chat_stream(resp: httpx.Response) -> dict:
+    """Read OpenAI chat.completion.chunk events to the end and return one
+    chat.completion object. Raises ValueError when no chunk was read."""
+    out: dict = {"object": "chat.completion"}
+    message: dict = {"role": "assistant", "content": None}
+    text: list[str] = []
+    reasoning: dict[str, list[str]] = {}
+    tools: dict[int, dict] = {}
+    choice: dict = {"index": 0, "message": message, "finish_reason": None}
+    seen = False
+    error = None
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue  # comment line (heartbeat), event name, blank line
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        seen = True
+        if chunk.get("error"):
+            error = chunk["error"]
+        for key in ("id", "created", "model", "system_fingerprint", "upstream_request_id"):
+            if chunk.get(key) is not None and key not in out:
+                out[key] = chunk[key]
+        if chunk.get("usage"):
+            out["usage"] = chunk["usage"]
+        ch = (chunk.get("choices") or [None])[0]
+        if not isinstance(ch, dict):
+            continue
+        if ch.get("finish_reason"):
+            choice["finish_reason"] = ch["finish_reason"]
+        if ch.get("upstream_stop_reason") is not None:
+            choice["upstream_stop_reason"] = ch["upstream_stop_reason"]
+        delta = ch.get("delta") or {}
+        if isinstance(delta.get("content"), str):
+            text.append(delta["content"])
+        for key in ("reasoning_content", "reasoning"):
+            if isinstance(delta.get(key), str):
+                reasoning.setdefault(key, []).append(delta[key])
+        for tc in delta.get("tool_calls") or []:
+            slot = tools.setdefault(tc.get("index", 0), {"id": "", "type": "function",
+                                                         "function": {"name": "", "arguments": ""}})
+            if tc.get("id"):
+                slot["id"] = tc["id"]
+            fn = tc.get("function") or {}
+            if fn.get("name"):
+                slot["function"]["name"] = fn["name"]
+            if fn.get("arguments"):
+                slot["function"]["arguments"] += fn["arguments"]
+    if not seen:
+        raise ValueError("the upstream stream had no chunk")
+    if text:
+        message["content"] = "".join(text)
+    for key, parts in reasoning.items():
+        message[key] = "".join(parts)
+    if tools:
+        message["tool_calls"] = [tools[i] for i in sorted(tools)]
+    elif message["content"] is None:
+        message["content"] = ""
+    out["choices"] = [choice]
+    if error is not None:
+        out["error"] = error
+    return out
+
+
+def _upstream_error(raw: bytes, status: int, what: str) -> JSONResponse:
+    """The upstream's own error body with its status; 502 when it is not JSON."""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        snippet = raw[:200].decode("utf-8", "replace")
+        raise HTTPException(
+            status_code=502, detail=f"{what} returned a non-JSON body (HTTP {status}). Body: {snippet!r}",
+        ) from None
+    return JSONResponse(payload, status_code=status)
+
+
 async def _proxy_openai_compatible(
     body: dict, entry: CatalogEntry, base_url: str, settings: Settings,
     headers: dict | None, request: Request | None = None,
+    collect: bool | None = None,
 ):
     """Forward an OpenAI-shaped request to an OpenAI-compatible upstream and
     relay the response (streaming or not). Shared by the runner and
-    openai_compat backends — they differ only in base_url + auth header."""
+    openai_compat backends — they differ only in base_url + auth header.
+
+    `collect`: open a stream to the upstream also for a call that is not
+    streamed, and return one collected response. Default: on for the runner
+    backend (our own engines), off for a third-party endpoint."""
     body = {**body, "model": entry.upstream_id}
 
     # OpenAI's GPT-5 generation rejects `max_tokens` outright — "Unsupported
@@ -356,49 +478,79 @@ async def _proxy_openai_compatible(
 
     url = f"{base_url.rstrip('/')}/chat/completions"
     client = httpx.AsyncClient(timeout=settings.upstream_timeout_s)
+    wants_stream = bool(body.get("stream"))
+    if collect is None:
+        collect = entry.backend == "runner"
+    collect = collect and _wants_collect(body)
 
-    if body.get("stream"):
-        upstream = client.stream("POST", url, json=body, headers=headers)
+    def failed(status: int, error: str) -> None:
+        if request is not None:
+            _record_usage(_client_of(request), entry, None, streamed=wants_stream, status=status,
+                          origin_client=_origin_of(request), stop_reason="gateway_error",
+                          finish_reason="error", rc=_rc_of(request), error=error[:_ERROR_TEXT_MAX])
 
+    try:
+        resp = await _open_upstream(client, "POST", url, _stream_body(body) if collect else body, headers)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        failed(502, _error_text(exc))
+        raise HTTPException(status_code=502, detail=f"upstream engine unreachable: {exc}") from exc
+
+    if wants_stream and resp.status_code == 200:
         async def relay():
             try:
-                async with upstream as resp:
-                    async for chunk in resp.aiter_bytes():
-                        yield chunk
+                async for chunk in resp.aiter_bytes():
+                    yield chunk
             finally:
+                await resp.aclose()
                 await client.aclose()
 
         if request is not None:
             return _logged_stream(request, entry, relay())
-        return StreamingResponse(relay(), media_type="text/event-stream")
+        return StreamingResponse(browser_stream.with_keepalive(relay(), frame_safe=True),
+                                 media_type="text/event-stream", headers=_SSE_HEADERS)
 
+    payload = None
     try:
-        resp = await client.post(url, json=body, headers=headers)
-    except httpx.HTTPError as exc:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"upstream engine unreachable: {exc}") from exc
+        if collect and resp.status_code == 200 and "text/event-stream" in resp.headers.get("content-type", ""):
+            payload = await _collect_chat_stream(resp)
+        else:
+            raw = await resp.aread()
+    except (httpx.HTTPError, ValueError) as exc:
+        failed(502, _error_text(exc))
+        raise HTTPException(status_code=502, detail=f"upstream engine failed: {_error_text(exc)}") from exc
     finally:
+        await resp.aclose()
         await client.aclose()
 
-    # resp.json() USED TO SIT INSIDE THE try ABOVE, whose except catches only
+    if payload is not None and payload.get("error") and not (payload["choices"][0]["message"].get("content")
+                                                              or payload["choices"][0]["message"].get("tool_calls")):
+        failed(502, str(payload["error"]))
+        raise HTTPException(status_code=502, detail=f"upstream engine failed: {str(payload['error'])[:200]}")
+
+    # raw.json() USED TO SIT INSIDE THE try ABOVE, whose except catches only
     # httpx.HTTPError. A non-JSON body therefore raised JSONDecodeError, escaped
     # this function, and surfaced as an opaque "500 Internal Server Error" with
     # no detail — which is exactly how gemma-4-12b-coder/-agentic failed for
     # weeks after their local weights were removed on 2026-07-13 (the upstream
     # returns an empty body, not JSON). Parse separately and report the real
     # condition as the 502 this code always intended.
-    try:
-        payload = resp.json()
-    except ValueError:
-        snippet = (resp.text or "")[:200]
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"{entry.public_id}: upstream returned a non-JSON body "
-                f"(HTTP {resp.status_code}). Usually means the engine for this "
-                f"model is not running. Body: {snippet!r}"
-            ),
-        ) from None
+    if payload is None:
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            snippet = raw[:200].decode("utf-8", "replace")
+            failed(502, f"non-JSON body (HTTP {resp.status_code}): {snippet}")
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"{entry.public_id}: upstream returned a non-JSON body "
+                    f"(HTTP {resp.status_code}). Usually means the engine for this "
+                    f"model is not running. Body: {snippet!r}"
+                ),
+            ) from None
+        if resp.status_code != 200:
+            failed(resp.status_code, json.dumps(payload)[:_ERROR_TEXT_MAX])
 
     # Restore the public id so callers never see upstream-internal names.
     if isinstance(payload, dict):
@@ -481,41 +633,79 @@ async def _forward_remote(
     url = f"{settings.remote_base_url.rstrip('/')}{path}"
     headers = {"Authorization": f"Bearer {token}", "X-Oasis-Origin-Client": client_name}
     client = httpx.AsyncClient(timeout=settings.upstream_timeout_s, transport=_remote_transport)
+    origin, rc = _origin_of(request), _rc_of(request)
+    wants_stream = bool(body is not None and body.get("stream"))
+    # A chat call that is not streamed: open a stream to the remote gateway and
+    # collect it, so the connection (port 443, internet) is never silent.
+    collect = body is not None and method == "POST" and path == "/chat/completions" and _wants_collect(body)
 
-    if body is not None and body.get("stream"):
-        upstream = client.stream(method, url, json=body, headers=headers)
-
-        async def relay():
-            try:
-                async with upstream as resp:
-                    async for chunk in resp.aiter_bytes():
-                        yield chunk
-            finally:
-                await client.aclose()
-
-        _record_usage_raw(client_name, model, "remote", None, True, 200, _origin_of(request),
-                          rc=_rc_of(request))
-        return StreamingResponse(relay(), media_type="text/event-stream")
+    def failed(status: int, error: str) -> None:
+        if body is not None:
+            _record_usage_raw(client_name, model, "remote", None, wants_stream, status, origin,
+                              "gateway_error", "error", rc, error[:_ERROR_TEXT_MAX])
 
     try:
-        resp = await client.request(method, url, json=body, headers=headers)
+        resp = await _open_upstream(client, method, url, _stream_body(body) if collect else body, headers)
     except httpx.HTTPError as exc:
+        await client.aclose()
+        failed(502, _error_text(exc))
         raise HTTPException(
             status_code=502, detail=f"remote gateway unreachable: {type(exc).__name__}"
         ) from exc
-    finally:
-        await client.aclose()
+
+    if wants_stream and resp.status_code == 200:
+        async def relay():
+            failure: BaseException | None = None
+            try:
+                async for chunk in resp.aiter_bytes():
+                    yield chunk
+            except Exception as exc:  # noqa: BLE001 - recorded, then raised again
+                failure = exc
+                raise
+            finally:
+                await resp.aclose()
+                await client.aclose()
+                if failure is None:
+                    _record_usage_raw(client_name, model, "remote", None, True, 200, origin, rc=rc)
+                else:
+                    failed(502, _error_text(failure))
+
+        return StreamingResponse(browser_stream.with_keepalive(relay(), frame_safe=True),
+                                 media_type="text/event-stream", headers=_SSE_HEADERS)
+
+    payload = None
     try:
-        payload = resp.json()
-    except ValueError:
+        if collect and resp.status_code == 200 and "text/event-stream" in resp.headers.get("content-type", ""):
+            payload = await _collect_chat_stream(resp)
+        else:
+            raw = await resp.aread()
+    except (httpx.HTTPError, ValueError) as exc:
+        failed(502, _error_text(exc))
         raise HTTPException(
-            status_code=502,
-            detail=f"remote gateway returned a non-JSON body (HTTP {resp.status_code})",
-        ) from None
+            status_code=502, detail=f"remote gateway failed: {type(exc).__name__}"
+        ) from exc
+    finally:
+        await resp.aclose()
+        await client.aclose()
+    if payload is not None and payload.get("error") and not (payload["choices"][0]["message"].get("content")
+                                                              or payload["choices"][0]["message"].get("tool_calls")):
+        failed(502, str(payload["error"]))
+        raise HTTPException(status_code=502, detail=f"remote gateway failed: {str(payload['error'])[:200]}")
+    if payload is None:
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            failed(502, f"non-JSON body (HTTP {resp.status_code})")
+            raise HTTPException(
+                status_code=502,
+                detail=f"remote gateway returned a non-JSON body (HTTP {resp.status_code})",
+            ) from None
     if body is not None:
         usage = payload.get("usage") if isinstance(payload, dict) else None
-        _record_usage_raw(client_name, model, "remote", usage, False, resp.status_code, _origin_of(request),
-                          rc=_rc_of(request))
+        if resp.status_code == 200:
+            _record_usage_raw(client_name, model, "remote", usage, wants_stream, resp.status_code, origin, rc=rc)
+        else:
+            failed(resp.status_code, json.dumps(payload)[:_ERROR_TEXT_MAX])
     return JSONResponse(payload, status_code=resp.status_code)
 
 
@@ -619,22 +809,41 @@ def _logged_stream(
     rc = _rc_of(request)
 
     async def recorded():
+        failure: BaseException | None = None
         try:
             async for chunk in gen:
                 yield chunk
+        except Exception as exc:  # noqa: BLE001 - recorded, then raised again
+            # A backend whose generator raises after the 200 went out (a relay of
+            # upstream bytes, the mantle stream): the row must say so (GEN-017).
+            failure = exc
+            raise
         finally:
             o = outcome or {}
-            # A backend that failed after the 200 went out puts Google's status
-            # in "upstream_status" (vertex.stream); the row records that status,
-            # not the 200 the client saw.
+            # A backend that failed after the 200 went out puts the provider's
+            # status in "upstream_status" (vertex.stream, bedrock.stream); the
+            # row records that status, not the 200 the client saw.
+            failed = failure is not None
             _record_usage(client_name, entry, o.get("usage"), streamed=True,
-                          status=o.get("upstream_status") or 200,
+                          status=o.get("upstream_status") or (502 if failed else 200),
                           origin_client=origin,
-                          stop_reason=o.get("stop_reason"),
-                          finish_reason=o.get("finish_reason"), rc=rc,
-                          error=o.get("error"), request_shape=o.get("request_shape"))
+                          stop_reason=o.get("stop_reason") or ("gateway_error" if failed else None),
+                          finish_reason=o.get("finish_reason") or ("error" if failed else None), rc=rc,
+                          error=o.get("error") or (_error_text(failure) if failed else None),
+                          request_shape=o.get("request_shape"))
 
-    return StreamingResponse(recorded(), media_type="text/event-stream")
+    # Heartbeat (GEN-017): an SSE comment line after 15 s with no output, so a
+    # device on the caller's network path sees data while the model is silent.
+    # OpenAI clients ignore comment lines (checked with the openai Node client).
+    return StreamingResponse(browser_stream.with_keepalive(recorded(), frame_safe=True),
+                             media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+def _record_failed_call(request: Request, entry: CatalogEntry, exc: BaseException) -> None:
+    """Ledger row for a call that is not streamed and that failed at the provider."""
+    _record_usage(_client_of(request), entry, None, streamed=False, status=502,
+                  origin_client=_origin_of(request), stop_reason="gateway_error",
+                  finish_reason="error", rc=_rc_of(request), error=_error_text(exc))
 
 
 async def _dispatch_target(tg: Target, body: dict, entry: CatalogEntry | None,
@@ -650,14 +859,16 @@ async def _dispatch_target(tg: Target, body: dict, entry: CatalogEntry | None,
         if ep.api_key_env and not key:
             raise HTTPException(502, f"{tg}: {ep.api_key_env} not set on the gateway")
         return await _proxy_openai_compatible(
-            body, ent, ep.base_url, settings, {"Authorization": f"Bearer {key}"} if key else None, request)
+            body, ent, ep.base_url, settings, {"Authorization": f"Bearer {key}"} if key else None, request,
+            collect=True)
     if tg.kind == "remote":
         ep = table.endpoint(tg)
         key = os.environ.get(ep.api_key_env or "", "").strip() if ep.api_key_env else ""
         # The remote gateway resolves the public id itself: keep it, do not map to upstream_id.
         remote_ent = ent.model_copy(update={"upstream_id": model})
         return await _proxy_openai_compatible(
-            body, remote_ent, ep.base_url, settings, {"Authorization": f"Bearer {key}"} if key else None, request)
+            body, remote_ent, ep.base_url, settings, {"Authorization": f"Bearer {key}"} if key else None, request,
+            collect=True)
     if tg.kind == "bedrock":
         if entry is None or entry.backend != "bedrock":
             raise HTTPException(502, f"{tg}: model {model!r} has no bedrock catalog entry")
@@ -780,6 +991,8 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
         except HTTPException:
             raise
         except Exception as exc:  # credential / network / model errors -> 502
+            if not body.get("stream"):
+                _record_failed_call(request, entry, exc)
             raise HTTPException(status_code=502, detail=f"vertex error: {exc}") from exc
 
     if entry.backend == "bedrock":
@@ -798,6 +1011,8 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
         except HTTPException:
             raise
         except Exception as exc:  # boto/credential/model errors -> 502
+            if not body.get("stream"):
+                _record_failed_call(request, entry, exc)
             raise HTTPException(status_code=502, detail=f"bedrock error: {exc}") from exc
 
     if entry.backend == "bedrock_mantle":
@@ -820,6 +1035,8 @@ async def chat_completions(request: Request, settings: Settings = Depends(get_se
         except HTTPException:
             raise
         except Exception as exc:  # signing / network / model errors -> 502
+            if not body.get("stream"):
+                _record_failed_call(request, entry, exc)
             raise HTTPException(status_code=502, detail=f"bedrock-mantle error: {exc}") from exc
 
     if entry.backend == "openai_compat":
